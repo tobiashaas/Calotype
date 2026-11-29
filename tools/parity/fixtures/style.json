@@ -1,0 +1,452 @@
+{
+ "cases": [
+  {
+   "fn": "shared_style",
+   "out": {
+    "HueAdjustmentOrange": -6,
+    "ParametricShadows": -10
+   },
+   "settings": [
+    {
+     "Blacks2012": -9,
+     "Clarity2012": 5,
+     "Contrast2012": -36,
+     "Exposure2012": 0.85,
+     "Highlights2012": -42,
+     "HueAdjustmentOrange": -6,
+     "ParametricShadows": -10,
+     "Saturation": -4,
+     "Shadows2012": 45,
+     "Temperature": 3150,
+     "Tint": 12,
+     "Vibrance": 18,
+     "WhiteBalance": "Custom",
+     "Whites2012": 12
+    },
+    {
+     "Blacks2012": -12,
+     "Contrast2012": -36,
+     "Exposure2012": 0.35,
+     "Highlights2012": -100,
+     "HueAdjustmentOrange": -6,
+     "ParametricShadows": -10,
+     "Shadows2012": 45,
+     "Temperature": 5650,
+     "Tint": 4,
+     "WhiteBalance": "As Shot",
+     "Whites2012": 12
+    },
+    {
+     "Contrast2012": -30,
+     "Exposure2012": -0.25,
+     "ParametricShadows": -10,
+     "SaturationAdjustmentBlue": -20,
+     "Shadows2012": 40,
+     "Temperature": 4800,
+     "Tint": -3
+    }
+   ]
+  },
+  {
+   "fn": "shared_masks",
+   "out": {
+    "subject": {
+     "LocalExposure2012": 0.1,
+     "LocalShadows2012": 0.2
+    }
+   },
+   "settings": [
+    {
+     "Blacks2012": -9,
+     "Clarity2012": 5,
+     "Contrast2012": -36,
+     "Exposure2012": 0.85,
+     "Highlights2012": -42,
+     "HueAdjustmentOrange": -6,
+     "MaskGroupBasedCorrections": [
+      {
+       "CorrectionAmount": 1,
+       "CorrectionMasks": [
+        {
+         "MaskSubType": 1,
+         "What": "Mask/Image"
+        }
+       ],
+       "CorrectionName": "Calotype subject",
+       "LocalExposure2012": 0.1,
+       "LocalShadows2012": 0.2
+      }
+     ],
+     "ParametricShadows": -10,
+     "Saturation": -4,
+     "Shadows2012": 45,
+     "Temperature": 3150,
+     "Tint": 12,
+     "Vibrance": 18,
+     "WhiteBalance": "Custom",
+     "Whites2012": 12
+    },
+    {
+     "Blacks2012": -12,
+     "Contrast2012": -36,
+     "Exposure2012": 0.35,
+     "Highlights2012": -100,
+     "HueAdjustmentOrange": -6,
+     "MaskGroupBasedCorrections": [
+      {
+       "CorrectionAmount": 1,
+       "CorrectionMasks": [
+        {
+         "MaskSubType": 1,
+         "What": "Mask/Image"
+        }
+       ],
+       "CorrectionName": "Calotype subject",
+       "LocalExposure2012": 0.1,
+       "LocalShadows2012": 0.2
+      }
+     ],
+     "ParametricShadows": -10,
+     "Shadows2012": 45,
+     "Temperature": 5650,
+     "Tint": 4,
+     "WhiteBalance": "As Shot",
+     "Whites2012": 12
+    },
+    {
+     "Contrast2012": -30,
+     "Exposure2012": -0.25,
+     "ParametricShadows": -10,
+     "SaturationAdjustmentBlue": -20,
+     "Shadows2012": 40,
+     "Temperature": 4800,
+     "Tint": -3
+    }
+   ]
+  },
+  {
+   "fn": "apply_style",
+   "out": {
+    "Contrast2012": -10.0,
+    "Exposure2012": 0.4,
+    "GrainAmount": 15,
+    "Highlights2012": -40.0,
+    "ParametricShadows": -5,
+    "Temperature": 5200.0,
+    "Tint": 3.0,
+    "ToneCurvePV2012": [
+     0.0,
+     0.0,
+     64.0,
+     56.0,
+     192.0,
+     200.0,
+     255.0,
+     255.0
+    ]
+   },
+   "predicted": {
+    "Contrast2012": -10.0,
+    "Exposure2012": 0.4,
+    "Highlights2012": -40.0,
+    "Temperature": 5200.0,
+    "Tint": 3.0
+   },
+   "preset": {
+    "Contrast2012": 20,
+    "GrainAmount": 15,
+    "Highlights2012": -30,
+    "ParametricShadows": -5,
+    "Temperature": 6500,
+    "ToneCurvePV2012": [
+     0,
+     0,
+     64,
+     56,
+     192,
+     200,
+     255,
+     255
+    ],
+    "WhiteBalance": "Custom"
+   }
+  },
+  {
+   "fn": "apply_preset",
+   "out": {
+    "Contrast2012": 20,
+    "Exposure2012": 0.4,
+    "GrainAmount": 15,
+    "Highlights2012": -30,
+    "ParametricShadows": -5,
+    "Temperature": 6085,
+    "Tint": 3.0,
+    "ToneCurvePV2012": [
+     0.0,
+     0.0,
+     64.0,
+     56.0,
+     192.0,
+     200.0,
+     255.0,
+     255.0
+    ]
+   },
+   "predicted": {
+    "Contrast2012": -10.0,
+    "Exposure2012": 0.4,
+    "Highlights2012": -40.0,
+    "Temperature": 5200.0,
+    "Tint": 3.0
+   },
+   "preset": {
+    "Contrast2012": 20,
+    "GrainAmount": 15,
+    "Highlights2012": -30,
+    "ParametricShadows": -5,
+    "Temperature": 6500,
+    "ToneCurvePV2012": [
+     0,
+     0,
+     64,
+     56,
+     192,
+     200,
+     255,
+     255
+    ],
+    "WhiteBalance": "Custom"
+   }
+  },
+  {
+   "fn": "compose",
+   "format": "raw",
+   "kept_crop": false,
+   "kwargs": {},
+   "predicted": {
+    "contrast": -10.0,
+    "exposure": 0.4,
+    "highlights": -40.0,
+    "temp": 5200.0,
+    "tint": 3.0
+   },
+   "settings": {
+    "Contrast2012": -10.0,
+    "Exposure2012": 0.4,
+    "Highlights2012": -40.0,
+    "Temperature": 5200.0,
+    "Tint": 3.0
+   }
+  },
+  {
+   "fn": "compose",
+   "format": "raw",
+   "kept_crop": false,
+   "kwargs": {
+    "preset": {
+     "Contrast2012": 20,
+     "GrainAmount": 15,
+     "Highlights2012": -30,
+     "ParametricShadows": -5,
+     "Temperature": 6500,
+     "ToneCurvePV2012": [
+      0,
+      0,
+      64,
+      56,
+      192,
+      200,
+      255,
+      255
+     ],
+     "WhiteBalance": "Custom"
+    }
+   },
+   "predicted": {
+    "contrast": -10.0,
+    "exposure": 0.4,
+    "highlights": -40.0,
+    "temp": 5200.0,
+    "tint": 3.0
+   },
+   "settings": {
+    "Contrast2012": -10.0,
+    "Exposure2012": 0.4,
+    "GrainAmount": 15,
+    "Highlights2012": -40.0,
+    "ParametricShadows": -5,
+    "Temperature": 5200.0,
+    "Tint": 3.0,
+    "ToneCurvePV2012": [
+     0.0,
+     0.0,
+     64.0,
+     56.0,
+     192.0,
+     200.0,
+     255.0,
+     255.0
+    ]
+   }
+  },
+  {
+   "fn": "compose",
+   "format": "raw",
+   "kept_crop": false,
+   "kwargs": {
+    "chosen_look": true,
+    "preset": {
+     "Contrast2012": 20,
+     "GrainAmount": 15,
+     "Highlights2012": -30,
+     "ParametricShadows": -5,
+     "Temperature": 6500,
+     "ToneCurvePV2012": [
+      0,
+      0,
+      64,
+      56,
+      192,
+      200,
+      255,
+      255
+     ],
+     "WhiteBalance": "Custom"
+    }
+   },
+   "predicted": {
+    "contrast": -10.0,
+    "exposure": 0.4,
+    "highlights": -40.0,
+    "temp": 5200.0,
+    "tint": 3.0
+   },
+   "settings": {
+    "Contrast2012": 20,
+    "Exposure2012": 0.4,
+    "GrainAmount": 15,
+    "Highlights2012": -30,
+    "ParametricShadows": -5,
+    "Temperature": 6085,
+    "Tint": 3.0,
+    "ToneCurvePV2012": [
+     0.0,
+     0.0,
+     64.0,
+     56.0,
+     192.0,
+     200.0,
+     255.0,
+     255.0
+    ]
+   }
+  },
+  {
+   "fn": "compose",
+   "format": "raw",
+   "kept_crop": false,
+   "kwargs": {
+    "shoot_look": {
+     "HueAdjustmentOrange": -6,
+     "ParametricShadows": -10
+    }
+   },
+   "predicted": {
+    "contrast": -10.0,
+    "exposure": 0.4,
+    "highlights": -40.0,
+    "temp": 5200.0,
+    "tint": 3.0
+   },
+   "settings": {
+    "Contrast2012": -10.0,
+    "Exposure2012": 0.4,
+    "Highlights2012": -40.0,
+    "HueAdjustmentOrange": -6,
+    "ParametricShadows": -10,
+    "Temperature": 5200.0,
+    "Tint": 3.0
+   }
+  },
+  {
+   "fn": "compose",
+   "format": "raw",
+   "kept_crop": false,
+   "kwargs": {
+    "crop": {
+     "CropAngle": 2.0,
+     "CropBottom": 1.0,
+     "CropLeft": 0.035948,
+     "CropRight": 0.964052,
+     "CropTop": 0.0,
+     "HasCrop": true
+    },
+    "own_settings": {
+     "Exposure2012": 0,
+     "Highlights2012": -100,
+     "Temperature": 5650,
+     "Tint": 4,
+     "WhiteBalance": "As Shot"
+    }
+   },
+   "predicted": {
+    "contrast": -10.0,
+    "exposure": 0.4,
+    "highlights": -40.0,
+    "temp": 5200.0,
+    "tint": 3.0
+   },
+   "settings": {
+    "Contrast2012": -10.0,
+    "CropAngle": 2.0,
+    "CropBottom": 1.0,
+    "CropLeft": 0.035948,
+    "CropRight": 0.964052,
+    "CropTop": 0.0,
+    "Exposure2012": 0.4,
+    "HasCrop": true,
+    "Highlights2012": -40.0,
+    "Temperature": 5200.0,
+    "Tint": 3.0
+   }
+  },
+  {
+   "fn": "compose",
+   "format": "raw",
+   "kept_crop": true,
+   "kwargs": {
+    "crop": {
+     "CropAngle": 2.0,
+     "CropBottom": 1.0,
+     "CropLeft": 0.035948,
+     "CropRight": 0.964052,
+     "CropTop": 0.0,
+     "HasCrop": true
+    },
+    "own_settings": {
+     "CropLeft": 0.1,
+     "Exposure2012": 0,
+     "HasCrop": true,
+     "Highlights2012": -100,
+     "Temperature": 5650,
+     "Tint": 4,
+     "WhiteBalance": "As Shot"
+    }
+   },
+   "predicted": {
+    "contrast": -10.0,
+    "exposure": 0.4,
+    "highlights": -40.0,
+    "temp": 5200.0,
+    "tint": 3.0
+   },
+   "settings": {
+    "Contrast2012": -10.0,
+    "Exposure2012": 0.4,
+    "Highlights2012": -40.0,
+    "Temperature": 5200.0,
+    "Tint": 3.0
+   }
+  }
+ ]
+}

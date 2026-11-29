@@ -1,0 +1,426 @@
+{
+ "cases": [
+  {
+   "fn": "from_lightroom",
+   "format": "raw",
+   "keeps_as_shot": true,
+   "out": {
+    "blacks": 0.0,
+    "contrast": 0.0,
+    "exposure": 0.0,
+    "highlights": -100.0,
+    "saturation": 0.0,
+    "shadows": 0.0,
+    "temp": 5650.0,
+    "tint": 4.0,
+    "vibrance": 0.0,
+    "whites": 0.0
+   },
+   "settings": {
+    "Exposure2012": 0,
+    "Highlights2012": -100,
+    "Temperature": 5650,
+    "Tint": 4,
+    "WhiteBalance": "As Shot"
+   }
+  },
+  {
+   "fn": "from_lightroom",
+   "format": "raw",
+   "keeps_as_shot": false,
+   "out": {
+    "blacks": -9.0,
+    "contrast": -36.0,
+    "exposure": 0.85,
+    "highlights": -42.0,
+    "saturation": -4.0,
+    "shadows": 45.0,
+    "temp": 3150.0,
+    "tint": 12.0,
+    "vibrance": 18.0,
+    "whites": 12.0
+   },
+   "settings": {
+    "Blacks2012": -9,
+    "Clarity2012": 5,
+    "Contrast2012": -36,
+    "Exposure2012": 0.85,
+    "Highlights2012": -42,
+    "HueAdjustmentOrange": -6,
+    "ParametricShadows": -10,
+    "Saturation": -4,
+    "Shadows2012": 45,
+    "Temperature": 3150,
+    "Tint": 12,
+    "Vibrance": 18,
+    "WhiteBalance": "Custom",
+    "Whites2012": 12
+   }
+  },
+  {
+   "fn": "from_lightroom",
+   "format": "raw",
+   "keeps_as_shot": true,
+   "out": {
+    "blacks": -12.0,
+    "contrast": -36.0,
+    "exposure": 0.35,
+    "highlights": -100.0,
+    "saturation": 0.0,
+    "shadows": 45.0,
+    "temp": 5650.0,
+    "tint": 4.0,
+    "vibrance": 0.0,
+    "whites": 12.0
+   },
+   "settings": {
+    "Blacks2012": -12,
+    "Contrast2012": -36,
+    "Exposure2012": 0.35,
+    "Highlights2012": -100,
+    "HueAdjustmentOrange": -6,
+    "ParametricShadows": -10,
+    "Shadows2012": 45,
+    "Temperature": 5650,
+    "Tint": 4,
+    "WhiteBalance": "As Shot",
+    "Whites2012": 12
+   }
+  },
+  {
+   "fn": "from_lightroom",
+   "format": "raw",
+   "keeps_as_shot": false,
+   "out": {
+    "blacks": 0.0,
+    "contrast": -30.0,
+    "exposure": -0.25,
+    "highlights": 0.0,
+    "saturation": 0.0,
+    "shadows": 40.0,
+    "temp": 4800.0,
+    "tint": -3.0,
+    "vibrance": 0.0,
+    "whites": 0.0
+   },
+   "settings": {
+    "Contrast2012": -30,
+    "Exposure2012": -0.25,
+    "ParametricShadows": -10,
+    "SaturationAdjustmentBlue": -20,
+    "Shadows2012": 40,
+    "Temperature": 4800,
+    "Tint": -3
+   }
+  },
+  {
+   "fn": "from_lightroom",
+   "format": "raw",
+   "keeps_as_shot": true,
+   "out": {
+    "blacks": 0.0,
+    "contrast": 0.0,
+    "exposure": 0.0,
+    "highlights": 0.0,
+    "saturation": 0.0,
+    "shadows": 0.0,
+    "tint": 0.0,
+    "vibrance": 0.0,
+    "whites": 0.0
+   },
+   "settings": {}
+  },
+  {
+   "fn": "from_lightroom",
+   "format": "raw",
+   "keeps_as_shot": true,
+   "out": {
+    "blacks": 0.0,
+    "contrast": 0.0,
+    "exposure": 0.0,
+    "highlights": 0.0,
+    "saturation": 0.0,
+    "shadows": 0.0,
+    "tint": 0.0,
+    "vibrance": 0.0,
+    "whites": 0.0
+   },
+   "settings": {
+    "Exposure2012": true,
+    "Temperature": null
+   }
+  },
+  {
+   "fn": "to_lightroom",
+   "format": "raw",
+   "out": {
+    "Blacks2012": -2.0,
+    "Contrast2012": 4.0,
+    "Exposure2012": 0.12,
+    "Highlights2012": -100.0,
+    "Saturation": 0.0,
+    "Shadows2012": 0.0,
+    "Temperature": 5650.0,
+    "Tint": 2.0,
+    "Vibrance": 100.0,
+    "Whites2012": 2.0
+   },
+   "params": {
+    "blacks": -2.5,
+    "contrast": 3.5,
+    "exposure": 0.125,
+    "highlights": -120,
+    "saturation": -0.5,
+    "shadows": 0.5,
+    "temp": 5650.5,
+    "tint": 2.5,
+    "vibrance": 99.5,
+    "whites": 1.5
+   }
+  },
+  {
+   "fn": "to_lightroom",
+   "format": "raw",
+   "out": {
+    "Contrast2012": 100.0,
+    "Exposure2012": 5.0,
+    "Highlights2012": -100.0,
+    "Temperature": 50000.0,
+    "Tint": -150.0
+   },
+   "params": {
+    "contrast": 101,
+    "exposure": 6.0,
+    "highlights": -101,
+    "temp": 60000,
+    "tint": -200
+   }
+  },
+  {
+   "fn": "to_lightroom",
+   "format": "raw",
+   "out": {
+    "Exposure2012": -0.01,
+    "Temperature": 2000.0,
+    "Tint": 150.0
+   },
+   "params": {
+    "exposure": -0.015,
+    "temp": 2000,
+    "tint": 150.0
+   }
+  },
+  {
+   "fn": "from_lightroom",
+   "format": "jpeg_tiff",
+   "keeps_as_shot": false,
+   "out": {
+    "blacks": 0.0,
+    "contrast": 0.0,
+    "exposure": 0.0,
+    "highlights": -100.0,
+    "saturation": 0.0,
+    "shadows": 0.0,
+    "temp": 0.0,
+    "tint": 0.0,
+    "vibrance": 0.0,
+    "whites": 0.0
+   },
+   "settings": {
+    "Exposure2012": 0,
+    "Highlights2012": -100,
+    "Temperature": 5650,
+    "Tint": 4,
+    "WhiteBalance": "As Shot"
+   }
+  },
+  {
+   "fn": "from_lightroom",
+   "format": "jpeg_tiff",
+   "keeps_as_shot": false,
+   "out": {
+    "blacks": -9.0,
+    "contrast": -36.0,
+    "exposure": 0.85,
+    "highlights": -42.0,
+    "saturation": -4.0,
+    "shadows": 45.0,
+    "temp": 0.0,
+    "tint": 0.0,
+    "vibrance": 18.0,
+    "whites": 12.0
+   },
+   "settings": {
+    "Blacks2012": -9,
+    "Clarity2012": 5,
+    "Contrast2012": -36,
+    "Exposure2012": 0.85,
+    "Highlights2012": -42,
+    "HueAdjustmentOrange": -6,
+    "ParametricShadows": -10,
+    "Saturation": -4,
+    "Shadows2012": 45,
+    "Temperature": 3150,
+    "Tint": 12,
+    "Vibrance": 18,
+    "WhiteBalance": "Custom",
+    "Whites2012": 12
+   }
+  },
+  {
+   "fn": "from_lightroom",
+   "format": "jpeg_tiff",
+   "keeps_as_shot": false,
+   "out": {
+    "blacks": -12.0,
+    "contrast": -36.0,
+    "exposure": 0.35,
+    "highlights": -100.0,
+    "saturation": 0.0,
+    "shadows": 45.0,
+    "temp": 0.0,
+    "tint": 0.0,
+    "vibrance": 0.0,
+    "whites": 12.0
+   },
+   "settings": {
+    "Blacks2012": -12,
+    "Contrast2012": -36,
+    "Exposure2012": 0.35,
+    "Highlights2012": -100,
+    "HueAdjustmentOrange": -6,
+    "ParametricShadows": -10,
+    "Shadows2012": 45,
+    "Temperature": 5650,
+    "Tint": 4,
+    "WhiteBalance": "As Shot",
+    "Whites2012": 12
+   }
+  },
+  {
+   "fn": "from_lightroom",
+   "format": "jpeg_tiff",
+   "keeps_as_shot": false,
+   "out": {
+    "blacks": 0.0,
+    "contrast": -30.0,
+    "exposure": -0.25,
+    "highlights": 0.0,
+    "saturation": 0.0,
+    "shadows": 40.0,
+    "temp": 0.0,
+    "tint": 0.0,
+    "vibrance": 0.0,
+    "whites": 0.0
+   },
+   "settings": {
+    "Contrast2012": -30,
+    "Exposure2012": -0.25,
+    "ParametricShadows": -10,
+    "SaturationAdjustmentBlue": -20,
+    "Shadows2012": 40,
+    "Temperature": 4800,
+    "Tint": -3
+   }
+  },
+  {
+   "fn": "from_lightroom",
+   "format": "jpeg_tiff",
+   "keeps_as_shot": false,
+   "out": {
+    "blacks": 0.0,
+    "contrast": 0.0,
+    "exposure": 0.0,
+    "highlights": 0.0,
+    "saturation": 0.0,
+    "shadows": 0.0,
+    "temp": 0.0,
+    "tint": 0.0,
+    "vibrance": 0.0,
+    "whites": 0.0
+   },
+   "settings": {}
+  },
+  {
+   "fn": "from_lightroom",
+   "format": "jpeg_tiff",
+   "keeps_as_shot": false,
+   "out": {
+    "blacks": 0.0,
+    "contrast": 0.0,
+    "exposure": 0.0,
+    "highlights": 0.0,
+    "saturation": 0.0,
+    "shadows": 0.0,
+    "temp": 0.0,
+    "tint": 0.0,
+    "vibrance": 0.0,
+    "whites": 0.0
+   },
+   "settings": {
+    "Exposure2012": true,
+    "Temperature": null
+   }
+  },
+  {
+   "fn": "to_lightroom",
+   "format": "jpeg_tiff",
+   "out": {
+    "Blacks2012": -2.0,
+    "Contrast2012": 4.0,
+    "Exposure2012": 0.12,
+    "Highlights2012": -100.0,
+    "IncrementalTemperature": 100.0,
+    "IncrementalTint": 2.0,
+    "Saturation": 0.0,
+    "Shadows2012": 0.0,
+    "Vibrance": 100.0,
+    "Whites2012": 2.0
+   },
+   "params": {
+    "blacks": -2.5,
+    "contrast": 3.5,
+    "exposure": 0.125,
+    "highlights": -120,
+    "saturation": -0.5,
+    "shadows": 0.5,
+    "temp": 5650.5,
+    "tint": 2.5,
+    "vibrance": 99.5,
+    "whites": 1.5
+   }
+  },
+  {
+   "fn": "to_lightroom",
+   "format": "jpeg_tiff",
+   "out": {
+    "Contrast2012": 100.0,
+    "Exposure2012": 5.0,
+    "Highlights2012": -100.0,
+    "IncrementalTemperature": 100.0,
+    "IncrementalTint": -100.0
+   },
+   "params": {
+    "contrast": 101,
+    "exposure": 6.0,
+    "highlights": -101,
+    "temp": 60000,
+    "tint": -200
+   }
+  },
+  {
+   "fn": "to_lightroom",
+   "format": "jpeg_tiff",
+   "out": {
+    "Exposure2012": -0.01,
+    "IncrementalTemperature": 100.0,
+    "IncrementalTint": 100.0
+   },
+   "params": {
+    "exposure": -0.015,
+    "temp": 2000,
+    "tint": 150.0
+   }
+  }
+ ]
+}
