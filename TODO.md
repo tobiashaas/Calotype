@@ -204,7 +204,10 @@ Checked against the "What's new" page and Lightroom 16.0's own presets (`Resourc
 
 ## Phase 8 — Calotype 2.0 (next milestone)
 
-Sources and what we take from each: [`docs/RESEARCH.md`](docs/RESEARCH.md).
+Sources and what we take from each: [`docs/RESEARCH.md`](docs/RESEARCH.md). The app itself —
+local only, Rust only, Svelte window, phases 0–7 — is planned in
+[`docs/plan/desktop-app.md`](docs/plan/desktop-app.md) (ADR 008–012); 8.1, 8.7, 8.8 and 8.9 are
+parts of it.
 
 ### 8.1 Local inference on every machine
 - [ ] ONNX Runtime for our own models, one execution provider per platform: CoreML (Apple Silicon), CUDA / TensorRT (NVIDIA), DirectML (AMD, Intel Arc/Iris), OpenVINO (Intel Core Ultra NPU), QNN (Snapdragon X), CPU fallback
@@ -268,13 +271,10 @@ Sources and what we take from each: [`docs/RESEARCH.md`](docs/RESEARCH.md).
 ### 8.7 Local training in the desktop app
 - [ ] The photographer picks 30–50 edited RAWs, Calotype trains the personal layer locally (GPU / NPU / CPU)
 
-### 8.8 Community Profile Package & Sharing (`.calotype-profile`)
-- [ ] **Package format (`.calotype-profile`)**: Portable bundle (ZIP) containing `profile.json` (metadata, genre, author, license), `model.joblib` (trained regressors for exposure, WB and tone), `style.xmp` (the signature look curve, HSL, grading) and optional `retouch.json` (learned AI mask strengths).
-- [ ] **Rights & Consent Confirmation (Checkbox)**: Mandatory check during export and community publishing: *"I confirm that I own the rights to this editing style/training data and that no third-party terms or models were violated."*
-- [ ] **One-Click Import & Export**:
-  - Export: Bridge / Plugin UI button "Export Profile" generates a `.calotype-profile` file to share.
-  - Import: Drag-and-drop into Desktop App or "Import Profile" in Lightroom plugin installs it instantly into ready profiles.
-- [ ] **Community Profile Hub**: Open repository directory and web index on `calotype.xyz` for community-curated styles.
+### 8.8 Exchange files and the Library (ADR 012)
+- [ ] **Exchange file** (first release, plan phase 2): one Look or Profile as a single file (ZIP) — `profile.json` (metadata, genre, author, licence CC BY 4.0, checksum), the model in the Rust app's own format (no pickled `joblib`, ADR 009), the Look (curve, HSL, grading) and optional learned Mask strengths. Export / import in the window; import in the plugin too
+- [ ] **Consent per item**: at first start only "take part?"; each shared item needs the confirmation that it is the photographer's own work (no bought presets, no third-party models)
+- [ ] **Library** (plan phase 6): public GitHub repository with an index, sharing by pull request or through the upload relay (Cloudflare Worker + Turnstile, bot account) for photographers without GitHub; gallery on `calotype.xyz`; review before merge
 
 ### 8.9 Official Bundled Starter Profiles
 - [ ] Train official out-of-the-box profiles (**Wedding Emotional**, **Wedding Golden Light**) on the maintainer's real wedding RAWs once provided.
