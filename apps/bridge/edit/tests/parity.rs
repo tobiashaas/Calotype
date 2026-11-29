@@ -211,3 +211,151 @@ fn style_masks_and_compose_match_python() {
     }
     assert_eq!(n, 10);
 }
+
+mod models {
+    use super::*;
+    use calotype_edit::models::{train, Model, Regressor, TrainingRow};
+
+    fn vecs(v: &Value) -> Vec<Vec<f64>> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.as_f64().unwrap())
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn opt(v: &Value) -> Option<f64> {
+        v.as_f64()
+    }
+
+    struct Train {
+        vectors: Vec<Vec<f64>>,
+        targets: Vec<Sliders>,
+        as_shot: Vec<bool>,
+        times: Vec<Option<f64>>,
+    }
+
+    fn train_data(case: &Value) -> Train {
+        let t = &case["train"];
+        Train {
+            vectors: vecs(&t["vectors"]),
+            targets: t["targets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(sliders)
+                .collect(),
+            as_shot: t["as_shot"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| b.as_bool().unwrap())
+                .collect(),
+            times: t["capture_times"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(opt)
+                .collect(),
+        }
+    }
+
+    fn rows(t: &Train) -> Vec<TrainingRow<'_>> {
+        (0..t.vectors.len())
+            .map(|i| TrainingRow {
+                vector: &t.vectors[i],
+                target: &t.targets[i],
+                as_shot: t.as_shot[i],
+                capture_time: t.times[i],
+            })
+            .collect()
+    }
+
+    /// Predictions of `model` against Python's, with the white-balance decisions exactly.
+    fn check_predictions(model: &Model, case: &Value, tol: f64) -> f64 {
+        let tests = vecs(&case["test_vectors"]);
+        let mut worst: f64 = 0.0;
+        for p in case["predictions"].as_array().unwrap() {
+            let v = &tests[p["vector_index"].as_u64().unwrap() as usize];
+            let got = model
+                .predict(v, opt(&p["as_shot_temp"]), opt(&p["capture_time"]))
+                .unwrap();
+            let want = sliders(&p["out"]);
+            assert_eq!(
+                got.keys().collect::<Vec<_>>(),
+                want.keys().collect::<Vec<_>>(),
+                "white-balance decision / sliders for {p}"
+            );
+            for (k, w) in &want {
+                let rel = (got[k] - w).abs() / w.abs().max(1.0);
+                worst = worst.max(rel);
+                assert!(rel <= tol, "{k}: {} != {w} (rel {rel:e})", got[k]);
+            }
+        }
+        worst
+    }
+
+    fn python_ridge(case: &Value) -> Model {
+        let a = &case["artifact"];
+        let num = |v: &Value| {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|x| x.as_f64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        Model {
+            regressor: Regressor::Ridge {
+                mean: num(&a["scaler_mean"]),
+                scale: num(&a["scaler_scale"]),
+                coef: vecs(&a["coef"]),
+                intercept: num(&a["intercept"]),
+                untrained: serde_json::from_value(a["untrained"].clone()).unwrap(),
+            },
+            feature_version: "histstats-face-v2".into(),
+            n_features: a["scaler_mean"].as_array().unwrap().len(),
+            n_samples: a["n_samples"].as_u64().unwrap() as usize,
+            constants: serde_json::from_value(a["constants"].clone()).unwrap(),
+            as_shot_share: a["as_shot_share"].as_f64().unwrap(),
+            as_shot_temp: opt(&a["as_shot_temp"]),
+            own_wb_times: num(&a["own_wb_times"]),
+        }
+    }
+
+    #[test]
+    fn ridge_inference_and_white_balance_rule_match_python() {
+        let case = &fixture("models")["ridge"];
+        let worst = check_predictions(&python_ridge(case), case, 1e-5);
+        eprintln!("ridge inference, worst relative difference {worst:e}");
+    }
+
+    #[test]
+    fn ridge_training_matches_python() {
+        let case = &fixture("models")["ridge"];
+        let data = train_data(case);
+        let model = train(&rows(&data), "histstats-face-v2").unwrap();
+        let python = python_ridge(case);
+        assert_eq!(model.constants, python.constants);
+        assert_eq!(model.as_shot_share, python.as_shot_share);
+        assert_eq!(model.as_shot_temp, python.as_shot_temp);
+        assert_eq!(model.own_wb_times, python.own_wb_times);
+        let worst = check_predictions(&model, case, 1e-5);
+        eprintln!("ridge training, worst relative difference {worst:e}");
+    }
+
+    #[test]
+    fn boosting_matches_python() {
+        let case = &fixture("models")["gbr"];
+        let data = train_data(case);
+        let model = train(&rows(&data), "histstats-face-v2").unwrap();
+        assert!(matches!(model.regressor, Regressor::Boosting { .. }));
+        let worst = check_predictions(&model, case, 1e-9);
+        eprintln!("boosting, worst relative difference {worst:e}");
+    }
+}

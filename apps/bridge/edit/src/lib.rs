@@ -7,7 +7,9 @@
 
 pub mod compose;
 pub mod edits;
+pub mod gbdt;
 pub mod masks;
+pub mod models;
 pub mod sliders;
 pub mod style;
 
