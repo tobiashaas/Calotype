@@ -179,8 +179,8 @@ Each phase ends with something that works. Phases 0–3 make the first release.
 
 ## Open questions (to measure, not to decide)
 
-- Training and inference speed in Rust on an ordinary laptop (Phase 1).
-- Does `perpetual` reach scikit-learn's quality on our benchmarks (Phase 1)?
+- ~~Training speed in Rust~~ measured 2026-11-29: Marryween 1,300 photos trained in 25 s, the whole migration (10,335 photos' features + 3 profiles) in 3.5 min on the maintainer's laptop.
+- ~~Rust's quality vs. scikit-learn~~ measured 2026-11-29 (`tools/eval/engine_holdout.py` + example `engine_holdout`, Marryween, 321 photos held out in blocks): all sliders within tolerance Python 39.6 % / Rust 38.9 %, exposure MAE 0.198 / 0.203 EV, temperature 324 / 302 K — equal within noise.
 - Expression features for Culling without MediaPipe (Phase 4).
 - Whole-photo Restore time (Phase 5).
 - Where the Restore weights are downloaded from (GitHub Release assets are the default
