@@ -97,7 +97,7 @@ faithful one is the raw converter's job. Restore is not affected: it works on JP
 
 ### Phase 0 — Decisions on paper
 
-- **ADR: the pixel step.** `RESEARCH.md` states the principle "Calotype outputs editor settings,
+- **ADR: the pixel step.** [`docs/RESEARCH.md`](../RESEARCH.md) states the principle "Calotype outputs editor settings,
   never pixels". The pixel step is the first exception and needs its rule: input is a developed
   JPEG / TIFF, output a new file next to it (name, bit depth, colour profile, EXIF copied), the
   original untouched, runs locally only (full-size files never go to the server).
