@@ -205,6 +205,8 @@ async fn a_shoot_s_photos_are_open_applied_or_corrected() {
     assert_eq!(r["states"]["new"], "open");
     assert_eq!(r["states"]["kept"], "applied");
     assert_eq!(r["states"]["moved"], "corrected");
+    assert_eq!(r["profiles"]["kept"], "profile-1");
+    assert!(r["profiles"].get("new").is_none(), "no result, no profile");
 }
 
 #[tokio::test]

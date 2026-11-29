@@ -367,7 +367,8 @@ struct StatePhoto {
 }
 
 /// The window's Shoot: per photo `open`, `applied` or `corrected`, from the photo's current
-/// settings (read by the plugin) against Calotype's results. `unknown` on the server engine.
+/// settings (read by the plugin) against Calotype's results, and (`profiles`) the profile of
+/// its latest result. `unknown` and no profiles on the server engine.
 async fn photo_states(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
     let req: StatesReq = match parse(body) {
         Ok(r) => r,
@@ -385,16 +386,19 @@ async fn photo_states(State(state): State<Shared>, Json(body): Json<Value>) -> R
         .map(|p| (p.uuid, p.settings, p.format_type))
         .collect();
     let states = match state.engine.photo_states(&photos) {
-        None => vec!["unknown"; photos.len()],
+        None => vec![("unknown", None); photos.len()],
         Some(Ok(states)) => states,
         Some(Err(e)) => return internal(e),
     };
-    let map: Map<String, Value> = photos
-        .iter()
-        .zip(states)
-        .map(|((uuid, _, _), s)| (uuid.clone(), json!(s)))
-        .collect();
-    Json(json!({ "states": map })).into_response()
+    let mut by_state = Map::new();
+    let mut by_profile = Map::new();
+    for ((uuid, _, _), (s, profile)) in photos.iter().zip(states) {
+        by_state.insert(uuid.clone(), json!(s));
+        if let Some(p) = profile {
+            by_profile.insert(uuid.clone(), json!(p));
+        }
+    }
+    Json(json!({ "states": by_state, "profiles": by_profile })).into_response()
 }
 
 /// A profile id goes into the server's URL: only a UUID's characters, nothing that could

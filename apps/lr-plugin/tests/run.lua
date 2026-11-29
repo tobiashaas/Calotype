@@ -509,6 +509,7 @@ test("plugin channel: a Shoot's photos with their state keys, and Lightroom's th
   eq(r.photos[1].format_type, "raw", "format type")
   eq(r.photos[1].settings.Exposure2012, 0.3, "state key")
   eq(r.photos[1].settings.Clarity2012, nil, "only the state keys")
+  eq(r.photos[1].label, "none", "colour label (for the accepted marker)")
   ok, r = Commands.run(catalog, { command = "folder_photos", args = { path = "D:/Nope" } }, { tests = false })
   eq(ok, false, "unknown folder is an error")
 

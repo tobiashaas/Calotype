@@ -519,13 +519,14 @@ local function findFolder(catalog, path)
 end
 
 --- A Shoot's photos (the folder's own, not its subfolders'), in capture order: uuid, file
---- name, format, rating, pick, capture time and the develop keys its state is read from.
+--- name, format, rating, pick, colour label, capture time and the develop keys its state is
+--- read from.
 function Commands.folder_photos(catalog, args)
   local folder = findFolder(catalog, args.path)
   if not folder then error("no folder " .. tostring(args.path)) end
   local photos = folder:getPhotos(false)
   local raw = catalog:batchGetRawMetadata(photos, { "uuid", "fileFormat", "rating", "pickStatus",
-    "dateTimeOriginal", "isVirtualCopy" })
+    "dateTimeOriginal", "isVirtualCopy", "colorNameForLabel" })
   local names = catalog:batchGetFormattedMetadata(photos, { "fileName", "copyName" })
   local out = {}
   for _, photo in ipairs(photos) do
@@ -536,6 +537,7 @@ function Commands.folder_photos(catalog, args)
     out[#out + 1] = Json.object({
       uuid = m.uuid, name = f.fileName, copy_name = f.copyName, file_format = m.fileFormat,
       format_type = PhotoData.formatType(m.fileFormat), rating = m.rating, pick_status = m.pickStatus,
+      label = m.colorNameForLabel,
       virtual_copy = m.isVirtualCopy, captured = m.dateTimeOriginal, settings = settings,
     })
   end
