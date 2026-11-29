@@ -30,7 +30,7 @@ folders (renamed from LR-FrameFlow, see ADR 006; website `calotype.xyz`, repo
 | Phase 6 — Culling | ✅ First version | Cull job end to end (plugin menu → Bridge → API → `cull_worker` → collections Keep / Check / Sort out in Lightroom): learns from the stars/flags among the selected photos, else starter rules; verified in Lightroom 15.6 (80 photos in 14 s, 85 % agreement with existing stars). Measured against a photographer's real exports: ROC-AUC 0.654 — see ADR 005 |
 
 | Phase 7 — Retouch, looks, straighten | ✅ Done | AI-mask retouch via presets + `updateAISettings`; eighteen own looks (CC0, one with Lightroom 16 glow) installed by the Bridge; straighten with Lightroom-exact crop — all verified in Lightroom |
-| Next | 🔜 | **The Calotype app** ([`docs/plan/desktop-app.md`](docs/plan/desktop-app.md), ADR 008–012): local-only, Rust-only Bridge with a Svelte window — Phase 0 wireframes + frozen yardstick, Phase 1 Edit ported to Rust, Phase 2 window, Phase 3 Windows release; then Culling, Restore, Library, macOS |
+| Next | 🔜 | **The Calotype app** ([`docs/plan/desktop-app.md`](docs/plan/desktop-app.md), ADR 008–012): local-only, Rust-only Bridge with a Svelte window — Phase 0 wireframes + frozen yardstick, Phase 1 Edit ported to Rust, Phase 2 window, Phase 3 Windows release; then Culling, Restore, Library, macOS, folder mode in the window + Linux |
 
 See `TODO.md` for the detailed task breakdown.
 
