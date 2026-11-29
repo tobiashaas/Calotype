@@ -150,6 +150,25 @@ jobs:
       - name: Test
         run: cargo test -p calotype-bridge-core -p calotype-edit -p calotype-models
 
+  bridge-ui:
+    name: Bridge window (Svelte)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/bridge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/bridge/package-lock.json
+      - run: npm ci
+      - name: Type check
+        run: npm run ui:check
+      - name: Build
+        run: npm run ui:build
+
   lr-plugin:
     name: Lightroom plugin (Lua)
     runs-on: ubuntu-latest

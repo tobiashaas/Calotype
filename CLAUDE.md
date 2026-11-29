@@ -134,6 +134,7 @@ TODO.md                # Completed + open work items — keep up to date
 | `services/api/src/calotype_api/storage.py` | `blob_store()`: the `S3BlobStore` from the environment |
 | `packages/contracts/openapi/bridge-api.yaml` | OpenAPI spec (Bridge ↔ API contract) |
 | `packages/contracts/openapi/plugin-bridge-api.yaml` | OpenAPI spec (LR plugin ↔ Bridge, local, `X-Calotype-Token`) |
+| `apps/bridge/ui/` | The window (ADR 011): Svelte 5 + TS, a client of the Bridge's local API like the plugin (`src/lib/api.ts`; address + token from the Tauri command `bridge_endpoint`, CORS only for the window's origins `server::WINDOW_ORIGINS`); header with Shoots / Profiles / Looks / Settings (wireframe 3b, no sidebar); so far Profiles (list, rename, delete) and Settings (`GET /v1/status`); texts in `src/lib/strings.ts` |
 | `apps/bridge/core/src/outbox.rs` | Background loop: preview → `engine.prepare` → `engine.submit` → `engine.check`; owns the SQLite queue, retries / backoff and offline or broken photos |
 | `apps/bridge/edit/` | Crate `calotype-edit` (ADR 009 / 013): the edit pipeline in Rust, pure (no I/O) — so far `sliders` (Lightroom names, clamping, Python's round-half-to-even), `edits` (edited photos, no self-learning, training targets), `style`, `masks` (retouch kinds read from `presets/retouch/retouch.json`), `compose`, `models` (Ridge < 30 photos, recipe constants, the white-balance rule; serde model) and `gbdt` (scikit-learn's HistGradientBoostingRegressor rebuilt — predictions equal Python's to 1e-16), `linear` (StandardScaler, Ridge, Cholesky), `shoot` (calibration: same / mean / blend / blend+scene), `series` (consistent series), `straighten` (tilt from segments, crop keys), `plan` (`plan_edit`: the whole edit job); `tests/parity.rs` checks every case of `tools/parity/fixtures` — the complete edit logic matches Python |
 | `apps/bridge/models/` | Crate `calotype-models`: model store (same registry and cache folder as Python, SHA-256 checked downloads), features `histogram-v1` / `histstats-face-v2` with the `image` crate (within ~0.001 of Python on real previews; profiles are retrained on Rust features), YuNet faces through ONNX Runtime (`ort`, telemetry off) with OpenCV's `FaceDetectorYN` post-processing — same faces as Python on 30 / 30 previews; `examples/features_compare.rs` + `tools/parity/compare_features.py` compare on local photos. Building it on Windows needs the **VS 2022** Build Tools (the prebuilt static ONNX Runtime does not link with VS 2019) |
@@ -270,7 +271,7 @@ On error at any stage: Job → FAILED with `failure_reason` (text) and `failure_
 | Object Storage | S3-compatible: RustFS 1.0 (Apache-2.0) in compose (MinIO publishes no community images anymore), boto3 1.35+ |
 | Workers | Python 3.11+, blocking BLPOP loop |
 | ML | scikit-learn 1.4+, Pillow 10+, numpy 1.26+, joblib 1.3+ |
-| Desktop Bridge | Rust (axum 0.8, rusqlite, reqwest, image) + Tauri 2, static HTML/JS UI |
+| Desktop Bridge | Rust (axum 0.8, rusqlite, reqwest, image) + Tauri 2; window: Svelte 5 + TypeScript + Vite (`apps/bridge/ui`), Hugeicons (free) |
 | LR Plugin | Lightroom Classic SDK (Lua) |
 | Linting | Ruff 0.8+ |
 | Testing | pytest 8+ |
@@ -321,7 +322,7 @@ cd apps/bridge
 cargo test -p calotype-bridge-core                            # fast, no Tauri
 cargo run -p calotype-bridge-core --bin calotype-bridge-headless  # bridge without window (installs presets)
 cargo run --release -p calotype-bridge-core --bin calotype-folder -- cull <dir> --out <dir>  # folder mode
-npm install && npm run dev                                        # desktop app
+npm install && npm run dev                                        # desktop app: Tauri + Vite (window in ui/, Svelte 5 + TS); npm run ui:check / ui:build
 cargo run --release -p calotype-bridge-core --example preview -- <out> <raw files>  # preview check on real RAWs
 
 # Lightroom plugin tests (LuaJIT = Lua 5.1 like Lightroom; `scoop install luajit`)
@@ -336,7 +337,7 @@ python tools/lr_e2e/straighten_check.py | cull_check.py | retouch_check.py   (se
 
 ## CI
 
-Nine jobs on push/PR to `main` (the branch itself does not trigger CI — run the commands locally):
+Ten jobs on push/PR to `main` (the branch itself does not trigger CI — run the commands locally):
 1. **contracts** — validates OpenAPI spec + all JSON schemas + examples
 2. **lint** — Ruff check across all Python source dirs
 3. **inference-pipeline** — `pytest libs/inference-pipeline/tests/` (incl. straighten)
@@ -344,8 +345,9 @@ Nine jobs on push/PR to `main` (the branch itself does not trigger CI — run th
 5. **api-tests** — `pytest services/api/tests/` (in-memory store and blob store via dependency overrides, no Postgres / S3 needed)
 6. **worker-tests** — `pytest` for `libs/worker-runtime` (runner on `fakeredis`), `libs/io`, the four workers (each handler through the runner on `MemoryStore` + `MemoryBlobStore`) + `libs/persistence/tests` + `libs/queue/tests` (payloads, schema drift) + `libs/domain/tests` (no DB/S3/Redis; the store contract's Postgres half is skipped without `CALOTYPE_TEST_DATABASE_URL`)
 7. **bridge-core** — `cargo fmt --check`, `clippy -D warnings`, `cargo test -p calotype-bridge-core` (incl. end-to-end against a fake API)
-8. **lr-plugin** — `luajit apps/lr-plugin/tests/run.lua` (Lightroom SDK faked)
-9. **culling** — `pytest libs/culling/tests/` (synthetic images, no models needed)
+8. **bridge-ui** — `npm ci`, `npm run ui:check` (svelte-check), `npm run ui:build` in `apps/bridge`
+9. **lr-plugin** — `luajit apps/lr-plugin/tests/run.lua` (Lightroom SDK faked)
+10. **culling** — `pytest libs/culling/tests/` (synthetic images, no models needed)
 
 ---
 

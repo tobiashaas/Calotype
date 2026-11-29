@@ -1,35 +1,29 @@
-//! Calotype Bridge desktop app: starts the Bridge core and shows its status.
+//! Calotype desktop app: starts the Bridge core and opens the window (ADR 011).
+//!
+//! The window is a client of the Bridge's local API like the Lightroom plugin; the only thing
+//! it asks the shell for is where that API is and its token.
 
 // No console window in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use calotype_bridge_core::{Bridge, StatusSnapshot};
+use calotype_bridge_core::Bridge;
+use serde::Serialize;
 use tauri::{Manager, State};
 
 struct BridgeHandle(Bridge);
 
-#[tauri::command]
-async fn bridge_status(bridge: State<'_, BridgeHandle>) -> Result<StatusSnapshot, String> {
-    bridge.0.state.status().await.map_err(|e| format!("{e:#}"))
+#[derive(Serialize)]
+struct Endpoint {
+    url: String,
+    token: String,
 }
 
 #[tauri::command]
-fn set_api_base_url(bridge: State<'_, BridgeHandle>, url: String) -> Result<(), String> {
-    bridge
-        .0
-        .state
-        .set_api_base_url(&url)
-        .map_err(|e| format!("{e:#}"))
-}
-
-#[tauri::command]
-fn retry_now(bridge: State<'_, BridgeHandle>) -> Result<(), String> {
-    bridge
-        .0
-        .state
-        .db()
-        .retry_all_now()
-        .map_err(|e| format!("{e:#}"))
+fn bridge_endpoint(bridge: State<'_, BridgeHandle>) -> Endpoint {
+    Endpoint {
+        url: format!("http://127.0.0.1:{}", bridge.0.addr.port()),
+        token: bridge.0.state.config().token,
+    }
 }
 
 fn main() {
@@ -46,11 +40,7 @@ fn main() {
             app.manage(BridgeHandle(bridge));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            bridge_status,
-            set_api_base_url,
-            retry_now
-        ])
+        .invoke_handler(tauri::generate_handler![bridge_endpoint])
         .run(tauri::generate_context!())
-        .expect("error while running the Calotype Bridge");
+        .expect("error while running Calotype");
 }
