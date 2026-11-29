@@ -13,6 +13,10 @@ name = "calotype-bridge-headless"
 path = "src/bin/headless.rs"
 
 [[bin]]
+name = "calotype-migrate"
+path = "src/bin/migrate.rs"
+
+[[bin]]
 name = "calotype-folder"
 path = "src/bin/folder.rs"
 

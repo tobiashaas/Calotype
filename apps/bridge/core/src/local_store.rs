@@ -240,6 +240,42 @@ impl LocalStore {
         Ok(())
     }
 
+    /// A profile taken over from elsewhere (the server, `migrate`): its id, name, settings and
+    /// state as they were, without a model — the local engine trains its own.
+    pub fn import_profile(&self, p: &StoredProfile) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO profiles (id, name, genre, format_type, color_type, status, version,
+                 base_preset_json, retouch_json, marker_json, failure_reason, created_at, deleted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                p.id,
+                p.name,
+                p.genre,
+                p.format_type,
+                p.color_type,
+                p.status,
+                p.version,
+                p.base_preset.to_string(),
+                p.retouch.to_string(),
+                p.accepted_marker.as_ref().map(Value::to_string),
+                p.failure_reason,
+                now(),
+                p.deleted.then(now),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// True while the store holds no profile and no photo (deleted profiles count).
+    pub fn is_empty(&self) -> Result<bool> {
+        let n: i64 = self.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM profiles) + (SELECT COUNT(*) FROM photos)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(n == 0)
+    }
+
     pub fn profile(&self, id: &str) -> Result<Option<StoredProfile>> {
         Ok(self
             .conn

@@ -53,7 +53,22 @@ Terms follow [`GLOSSARY.md`](../../GLOSSARY.md): the app is the *Bridge with a w
 - **Sharpen:** NAFNet fine-tune, 30.17 dB on RealBlur-J test pairs, preferred in a side-by-side review.
 - **Upscale 2×:** RRDBNet from scratch, held-out 30.72 / 29.76 dB (clean / degraded input) vs. bicubic 29.88 / 28.27. Not yet compared with a commercial upscaler.
 - **Denoise:** trained on real noise patches; flat-area luma noise e.g. 23.9 → 4.1 at ISO 25,600; flattens fabric at full strength; one camera only.
-- **ONNX** (opset 17, 256 px tiles, 16 px margin) on DirectML: 768 × 768 crop denoise ~0.5 s, upscale ~1.6 s; < 0.01 of 255 from PyTorch. No whole photo timed.
+- **ONNX** (opset 17, 256 px tiles, 16 px margin) on DirectML: 768 × 768 crop denoise ~0.5 s, upscale ~1.6 s; < 0.01 of 255 from PyTorch.
+
+### What a real delivery showed (2026-11-29, Marryween, 1,979 exported JPEGs)
+
+- **Whole photo timed:** sharpen (`calotype_v4`) on a 24-megapixel JPEG took 90–310 s on a
+  laptop RTX 2000 Ada (DirectML) — a whole Shoot is days, not a night. Restore must suggest
+  Photos, not run over a Shoot.
+- **Too subtle:** the photographer's verdict on 6 soft photos at 100 %: "not that much
+  sharper"; the look's grain gets smoother. Wanted: removing camera shake (motion deblur),
+  not only crisper edges.
+- **Denoise belongs before the look:** the exports carry the look's grain (GrainAmount 29);
+  denoising finished JPEGs wipes it. Denoise runs on the RAW / before grain — Lightroom's AI
+  Denoise cannot be started by a plugin (no develop key, checked), so the photographer
+  starts it on the Photos Calotype selected (ISO ≥ 3200: 486 of 1,979).
+- **Suggestions come from the RAW:** exported JPEGs had no ISO / shutter time in their
+  EXIF; the Bridge's EXIF snapshot of the RAW had them.
 
 ---
 

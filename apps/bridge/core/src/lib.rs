@@ -16,6 +16,7 @@ pub mod folder;
 pub mod local;
 pub mod local_store;
 pub mod looks;
+pub mod migrate;
 pub mod outbox;
 pub mod presets;
 pub mod preview;

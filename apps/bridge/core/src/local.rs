@@ -25,12 +25,23 @@ use serde_json::{json, Value};
 use crate::api_client::ServerAnswer;
 use crate::db::JobRow;
 use crate::engine::{PhotoInput, Prepared, Step};
-use crate::local_store::LocalStore;
+use crate::local_store::{LocalStore, StoredJob};
 
 /// Rust's features differ slightly from Python's (resamplers): a version of their own, so they
 /// are never mixed with vectors computed by the server.
 pub const FEATURE_VERSION: &str = "histstats-face-v2-rs";
 pub const STORE_FILE: &str = "engine.sqlite3";
+
+/// Why a preview gave no feature vector.
+#[derive(Debug, thiserror::Error)]
+enum VectorError {
+    /// The face model is not there (yet): try again later.
+    #[error("{0}")]
+    NoFaceModel(String),
+    /// The preview cannot be read: never.
+    #[error("{0}")]
+    Unreadable(String),
+}
 
 /// The run of a job, done on a blocking thread.
 type Work = Box<dyn FnOnce(&Inner) -> Result<()> + Send>;
@@ -170,19 +181,61 @@ impl LocalEngine {
         }
     }
 
+    /// The feature vector of a preview (current feature version).
+    fn vector(inner: &Inner, jpeg: &[u8]) -> std::result::Result<Vec<f64>, VectorError> {
+        // No face model yet (offline on first use): never compute without faces — the vectors
+        // of one profile must all be made the same way.
+        let faces = Self::face_finder(inner)
+            .map_err(|e| VectorError::NoFaceModel(format!("face model unavailable: {e}")))?;
+        histstats_face_v2(jpeg, faces.as_ref()).map_err(|e| VectorError::Unreadable(e.to_string()))
+    }
+
+    /// A photo taken over from elsewhere (`migrate`): its features computed from the preview,
+    /// stored under its catalog UUID with its settings and EXIF snapshot.
+    pub fn import_photo(
+        &self,
+        uuid: &str,
+        settings: &Value,
+        exif: &Value,
+        jpeg: &[u8],
+    ) -> Result<()> {
+        let vector = Self::vector(&self.inner, jpeg).map_err(|e| anyhow::anyhow!("{e}"))?;
+        lock(&self.inner.store).put_photo(uuid, settings, exif, &vector, FEATURE_VERSION)
+    }
+
+    /// The engine's store (for `migrate`).
+    pub fn store(&self) -> MutexGuard<'_, LocalStore> {
+        lock(&self.inner.store)
+    }
+
+    /// Train a profile from its train jobs now, on this thread; the job as it ended. The
+    /// profile ends `ready` with a model, or `failed` with the reason (too few photos …).
+    pub fn train_now(&self, profile_id: &str) -> Result<StoredJob> {
+        let job_id = uuid::Uuid::new_v4().to_string();
+        {
+            let store = lock(&self.inner.store);
+            store.add_job(&job_id, "train")?;
+            store.set_job_running(&job_id)?;
+            store.set_profile_status(profile_id, "training", None)?;
+        }
+        if let Err(e) = run_train(&self.inner, &job_id, profile_id, false, &Value::Null) {
+            let store = lock(&self.inner.store);
+            store.fail_job(&job_id, &format!("{e:#}"), "processing_error")?;
+            store.set_profile_status(profile_id, "failed", Some(&format!("{e:#}")))?;
+        }
+        lock(&self.inner.store)
+            .job(&job_id)?
+            .ok_or_else(|| anyhow::anyhow!("job {job_id} vanished"))
+    }
+
     /// Features of the preview and the photo's settings and EXIF, stored under its catalog UUID.
     pub async fn prepare(&self, input: PhotoInput) -> Prepared {
         let inner = self.inner.clone();
         let task = tokio::task::spawn_blocking(move || {
-            let faces = match Self::face_finder(&inner) {
-                Ok(f) => f,
-                // No face model yet (offline on first use): try again later, never without faces
-                // — the vectors of one profile must all be made the same way.
-                Err(e) => return Prepared::Later(format!("face model unavailable: {e}")),
-            };
-            let vector = match histstats_face_v2(&input.jpeg, faces.as_ref()) {
+            let vector = match Self::vector(&inner, &input.jpeg) {
                 Ok(v) => v,
-                Err(e) => return Prepared::Failed(e.to_string()),
+                Err(VectorError::NoFaceModel(e)) => return Prepared::Later(e),
+                Err(VectorError::Unreadable(e)) => return Prepared::Failed(e),
             };
             let mut snapshot = input.photo.exif_snapshot.clone();
             if let (Some(k), Some(map)) = (input.measured_kelvin, snapshot.as_object_mut()) {
