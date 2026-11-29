@@ -8,9 +8,14 @@
 pub mod compose;
 pub mod edits;
 pub mod gbdt;
+pub mod linear;
 pub mod masks;
 pub mod models;
+pub mod plan;
+pub mod series;
+pub mod shoot;
 pub mod sliders;
+pub mod straighten;
 pub mod style;
 
 /// Lightroom develop settings as they come from the catalog, the plugin or a sidecar.

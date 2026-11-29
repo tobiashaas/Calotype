@@ -359,3 +359,247 @@ mod models {
         eprintln!("boosting, worst relative difference {worst:e}");
     }
 }
+
+mod shoot {
+    use super::*;
+    use calotype_edit::series::{smooth, STRENGTH};
+    use calotype_edit::shoot::{calibrate, Calibration};
+
+    fn matrix(v: &Value) -> Vec<Vec<f64>> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.as_f64().unwrap())
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn floats(v: &Value) -> Vec<f64> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_f64().unwrap())
+            .collect()
+    }
+
+    fn slider_list(v: &Value) -> Option<Vec<Sliders>> {
+        v.as_array().map(|a| a.iter().map(sliders).collect())
+    }
+
+    #[test]
+    fn calibration_and_series_match_python() {
+        let mut n = 0;
+        for case in cases("shoot") {
+            match case["fn"].as_str().unwrap() {
+                "calibrate" => {
+                    let a = case["args"].as_array().unwrap();
+                    let refs = slider_list(&a[0]).unwrap();
+                    let (m_ref, f_ref, m_new, f_new) = (
+                        slider_list(&a[1]),
+                        matrix(&a[2]),
+                        slider_list(&a[3]),
+                        matrix(&a[4]),
+                    );
+                    let kw = &case["kwargs"];
+                    let pair = |a: &str, b: &str| kw.get(a).map(|x| (floats(x), floats(&kw[b])));
+                    let times = pair("reference_times", "times");
+                    let light = pair("reference_light", "light");
+                    let camera = kw
+                        .get("reference_camera")
+                        .map(|x| (matrix(x), matrix(&kw["camera"])));
+                    let (out, methods) = calibrate(&Calibration {
+                        references: &refs,
+                        reference_features: &f_ref,
+                        features: &f_new,
+                        model: m_ref.as_deref().zip(m_new.as_deref()),
+                        times: times.as_ref().map(|(a, b)| (a.as_slice(), b.as_slice())),
+                        light: light.as_ref().map(|(a, b)| (a.as_slice(), b.as_slice())),
+                        camera: camera.as_ref().map(|(a, b)| (a.as_slice(), b.as_slice())),
+                    });
+                    let methods: serde_json::Map<String, Value> = methods
+                        .into_iter()
+                        .map(|(k, m)| (k, Value::from(m.as_str())))
+                        .collect();
+                    assert_eq!(
+                        Value::Object(methods),
+                        case["methods"],
+                        "methods {}",
+                        case["label"]
+                    );
+                    assert_close(
+                        &serde_json::to_value(&out).unwrap(),
+                        &case["out"],
+                        1e-9,
+                        "calibrate",
+                    );
+                }
+                "smooth" => {
+                    let values: Vec<Sliders> = slider_list(&case["values"]).unwrap();
+                    let fixed: Vec<bool> = case["fixed"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|b| b.as_bool().unwrap())
+                        .collect();
+                    let times = floats(&case["times"]);
+                    let out = smooth(
+                        &values,
+                        &matrix(&case["features"]),
+                        Some(&times),
+                        &fixed,
+                        STRENGTH,
+                    );
+                    assert_close(
+                        &serde_json::to_value(&out).unwrap(),
+                        &case["out"],
+                        1e-9,
+                        "smooth",
+                    );
+                }
+                other => panic!("unknown fn {other}"),
+            }
+            n += 1;
+        }
+        assert_eq!(n, 5);
+    }
+}
+
+mod plan {
+    use super::*;
+    use calotype_edit::masks::MaskStrengths;
+    use calotype_edit::models::{train, TrainingRow};
+    use calotype_edit::plan::{plan_edit, EditProfile, EditRequest, Exif, ShootPhoto};
+    use calotype_edit::straighten::{crop_settings, tilt_from_segments};
+
+    #[test]
+    fn straighten_maths_matches_python() {
+        let mut n = 0;
+        for case in cases("straighten") {
+            match case["fn"].as_str().unwrap() {
+                "crop_settings" => {
+                    let got = crop_settings(
+                        case["angle"].as_f64().unwrap(),
+                        case["w"].as_f64().unwrap(),
+                        case["h"].as_f64().unwrap(),
+                    );
+                    assert_close(&Value::Object(got), &case["out"], 0.0, "crop_settings");
+                }
+                "tilt_from_segments" => {
+                    let segs: Vec<[f64; 4]> = case["segments"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|s| {
+                            let v: Vec<f64> = s
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|x| x.as_f64().unwrap())
+                                .collect();
+                            [v[0], v[1], v[2], v[3]]
+                        })
+                        .collect();
+                    let t = tilt_from_segments(
+                        &segs,
+                        case["w"].as_f64().unwrap(),
+                        case["h"].as_f64().unwrap(),
+                    );
+                    let got = serde_json::json!({"crop_angle": t.crop_angle, "lines": t.lines, "spread": t.spread});
+                    assert_close(&got, &case["out"], 0.0, "tilt_from_segments");
+                }
+                other => panic!("unknown fn {other}"),
+            }
+            n += 1;
+        }
+        assert_eq!(n, 7);
+    }
+
+    #[test]
+    fn plan_edit_matches_python() {
+        let fx = fixture("plan");
+        let t = &fx["profile"]["train"];
+        let vectors: Vec<Vec<f64>> = t["vectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                r.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.as_f64().unwrap())
+                    .collect()
+            })
+            .collect();
+        let targets: Vec<Sliders> = t["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(sliders)
+            .collect();
+        let rows: Vec<TrainingRow> = (0..vectors.len())
+            .map(|i| TrainingRow {
+                vector: &vectors[i],
+                target: &targets[i],
+                as_shot: t["as_shot"][i].as_bool().unwrap(),
+                capture_time: t["capture_times"][i].as_f64(),
+            })
+            .collect();
+        let profile = EditProfile {
+            format: FormatType::Raw,
+            model: Some(train(&rows, "histstats-face-v2").unwrap()),
+            base_preset: settings(&fx["profile"]["base_preset"]),
+            retouch: serde_json::from_value::<MaskStrengths>(fx["profile"]["retouch"].clone())
+                .unwrap(),
+        };
+        let photos: Vec<ShootPhoto> = fx["photos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| ShootPhoto {
+                photo_id: p["photo_id"].as_str().unwrap().to_owned(),
+                settings: settings(&p["settings"]),
+                vector: Some(
+                    p["vector"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|x| x.as_f64().unwrap())
+                        .collect(),
+                ),
+                exif: serde_json::from_value::<Exif>(p["exif"].clone()).unwrap(),
+                analysis: Some(p["analysis"].clone()),
+            })
+            .collect();
+        for case in fx["cases"].as_array().unwrap() {
+            let plan = plan_edit(
+                &EditRequest::from_payload(&case["request"]),
+                &profile,
+                &photos,
+            )
+            .unwrap();
+            let got: Vec<Value> = plan
+                .results
+                .iter()
+                .map(|r| {
+                    serde_json::json!({
+                        "photo_id": r.photo_id,
+                        "lr_settings": r.lr_settings,
+                        "retouch": r.retouch,
+                        "kept_crop": r.kept_crop,
+                    })
+                })
+                .collect();
+            assert_close(
+                &Value::Array(got),
+                &case["results"],
+                1e-9,
+                case["label"].as_str().unwrap(),
+            );
+        }
+    }
+}

@@ -151,101 +151,6 @@ fn f32ish(x: f64) -> f64 {
     x as f32 as f64
 }
 
-/// Solve the symmetric positive-definite system `a · x = b` (Cholesky), `a` row-major n × n.
-fn cholesky_solve(mut a: Vec<f64>, n: usize, b: &[Vec<f64>]) -> Vec<Vec<f64>> {
-    for j in 0..n {
-        let mut d = a[j * n + j];
-        for k in 0..j {
-            d -= a[j * n + k] * a[j * n + k];
-        }
-        let d = d.max(1e-300).sqrt();
-        a[j * n + j] = d;
-        for i in j + 1..n {
-            let mut s = a[i * n + j];
-            for k in 0..j {
-                s -= a[i * n + k] * a[j * n + k];
-            }
-            a[i * n + j] = s / d;
-        }
-    }
-    b.iter()
-        .map(|rhs| {
-            let mut y = rhs.clone();
-            for i in 0..n {
-                for k in 0..i {
-                    y[i] -= a[i * n + k] * y[k];
-                }
-                y[i] /= a[i * n + i];
-            }
-            for i in (0..n).rev() {
-                for k in i + 1..n {
-                    y[i] -= a[k * n + i] * y[k];
-                }
-                y[i] /= a[i * n + i];
-            }
-            y
-        })
-        .collect()
-}
-
-/// Ridge with intercept on already standardised features `x` (n × d) for every column of `y`.
-fn ridge(x: &[Vec<f64>], y: &[Vec<f64>], alpha: f64) -> (Vec<Vec<f64>>, Vec<f64>) {
-    let (n, d) = (x.len(), x[0].len());
-    let x_mean: Vec<f64> = (0..d)
-        .map(|j| x.iter().map(|r| r[j]).sum::<f64>() / n as f64)
-        .collect();
-    let xc: Vec<Vec<f64>> = x
-        .iter()
-        .map(|r| r.iter().zip(&x_mean).map(|(v, m)| v - m).collect())
-        .collect();
-    let outputs = y[0].len();
-    let y_mean: Vec<f64> = (0..outputs)
-        .map(|k| y.iter().map(|r| r[k]).sum::<f64>() / n as f64)
-        .collect();
-    let yc: Vec<Vec<f64>> = (0..outputs)
-        .map(|k| y.iter().map(|r| r[k] - y_mean[k]).collect())
-        .collect();
-    let coef: Vec<Vec<f64>> = if n < d {
-        // Dual form: w = Xᵀ (X Xᵀ + αI)⁻¹ y — the same solution, an n × n system.
-        let mut k = vec![0.0; n * n];
-        for i in 0..n {
-            for j in 0..n {
-                k[i * n + j] = xc[i].iter().zip(&xc[j]).map(|(a, b)| a * b).sum::<f64>()
-                    + if i == j { alpha } else { 0.0 };
-            }
-        }
-        cholesky_solve(k, n, &yc)
-            .into_iter()
-            .map(|dual| {
-                (0..d)
-                    .map(|j| (0..n).map(|i| xc[i][j] * dual[i]).sum())
-                    .collect()
-            })
-            .collect()
-    } else {
-        let mut g = vec![0.0; d * d];
-        for i in 0..d {
-            for j in 0..d {
-                g[i * d + j] = (0..n).map(|r| xc[r][i] * xc[r][j]).sum::<f64>()
-                    + if i == j { alpha } else { 0.0 };
-            }
-        }
-        let rhs: Vec<Vec<f64>> = yc
-            .iter()
-            .map(|col| {
-                (0..d)
-                    .map(|j| (0..n).map(|r| xc[r][j] * col[r]).sum())
-                    .collect()
-            })
-            .collect();
-        cholesky_solve(g, d, &rhs)
-    };
-    let intercept = (0..outputs)
-        .map(|k| y_mean[k] - coef[k].iter().zip(&x_mean).map(|(w, m)| w * m).sum::<f64>())
-        .collect();
-    (coef, intercept)
-}
-
 /// Train a profile's model on its training photos.
 pub fn train(rows: &[TrainingRow], feature_version: &str) -> Result<Model, TrainError> {
     if rows.len() < MIN_SAMPLES {
@@ -329,7 +234,6 @@ fn boosting(x: &[Vec<f64>], targets: &[Vec<Option<f64>>]) -> Regressor {
 
 /// Ridge on standardised features; an undecided value becomes the slider's median.
 fn ridge_regressor(x: &[Vec<f64>], targets: &[Vec<Option<f64>>]) -> Regressor {
-    let (n, d) = (x.len(), x[0].len());
     let medians: Vec<Option<f64>> = (0..LR_PARAMS.len())
         .map(|j| median(targets.iter().filter_map(|t| t[j]).collect()))
         .collect();
@@ -341,26 +245,13 @@ fn ridge_regressor(x: &[Vec<f64>], targets: &[Vec<Option<f64>>]) -> Regressor {
                 .collect()
         })
         .collect();
-    let mean: Vec<f64> = (0..d)
-        .map(|j| x.iter().map(|r| r[j]).sum::<f64>() / n as f64)
+    let scaler = crate::linear::Scaler::fit(x);
+    let xs = scaler.transform(x);
+    let y_cols: Vec<Vec<f64>> = (0..LR_PARAMS.len())
+        .map(|j| y.iter().map(|r| r[j]).collect())
         .collect();
-    let scale: Vec<f64> = (0..d)
-        .map(|j| {
-            let var = x.iter().map(|r| (r[j] - mean[j]).powi(2)).sum::<f64>() / n as f64;
-            let s = var.sqrt();
-            // scikit-learn: a (near) constant feature keeps scale 1.
-            if s < 10.0 * f64::EPSILON * mean[j].abs().max(1.0) {
-                1.0
-            } else {
-                s
-            }
-        })
-        .collect();
-    let xs: Vec<Vec<f64>> = x
-        .iter()
-        .map(|r| (0..d).map(|j| (r[j] - mean[j]) / scale[j]).collect())
-        .collect();
-    let (coef, intercept) = ridge(&xs, &y, RIDGE_ALPHA);
+    let (coef, intercept) = crate::linear::ridge(&xs, &y_cols, RIDGE_ALPHA);
+    let crate::linear::Scaler { mean, scale } = scaler;
     let untrained = LR_PARAMS
         .iter()
         .enumerate()
