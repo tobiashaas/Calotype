@@ -6,6 +6,8 @@ export interface Status {
   version: string;
   port: number;
   engine: "local" | "remote";
+  /** The Lightroom plugin is connected (polled within the last seconds). */
+  lightroom: boolean;
   api_base_url: string;
   api_reachable: boolean;
   data_dir: string;
@@ -29,6 +31,24 @@ export interface Profile {
   version: number;
   failure_reason: string | null;
   accepted_marker: Marker | null;
+}
+
+/** A folder of the open catalog (plugin command `folders`). */
+export interface Folder {
+  /** Numbered per answer (1 …); the path is the folder's stable key. */
+  id: number;
+  parent: number | null;
+  depth: number;
+  name: string;
+  path: string;
+  photos: number;
+}
+
+interface PluginCommand<T> {
+  id: number;
+  status: "pending" | "running" | "done";
+  ok: boolean | null;
+  result: T | { error: string } | null;
 }
 
 interface Endpoint {
@@ -63,7 +83,25 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T;
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** A command for Lightroom through the plugin channel; waits for the plugin's answer. */
+async function plugin<T>(command: string, args: object = {}, timeoutMs = 60_000): Promise<T> {
+  const sent = await call<PluginCommand<T>>("POST", "/v1/plugin/commands", { command, args });
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await sleep(250);
+    const cmd = await call<PluginCommand<T>>("GET", `/v1/plugin/commands/${sent.id}`);
+    if (cmd.status === "done") {
+      if (!cmd.ok) throw new ApiError(500, (cmd.result as { error: string } | null)?.error ?? "failed in Lightroom");
+      return cmd.result as T;
+    }
+  }
+  throw new ApiError(504, "Lightroom did not answer in time");
+}
+
 export const api = {
+  folders: () => plugin<{ catalog: string; folders: Folder[] }>("folders"),
   status: () => call<Status>("GET", "/v1/status"),
   profiles: () => call<Profile[]>("GET", "/v1/profiles"),
   renameProfile: (id: string, name: string) =>

@@ -3,6 +3,7 @@
   import Profiles from "./views/Profiles.svelte";
   import Settings from "./views/Settings.svelte";
   import Later from "./views/Later.svelte";
+  import Shoots from "./views/Shoots.svelte";
   import { api, type Status } from "./lib/api";
   import { t } from "./lib/strings";
 
@@ -32,7 +33,7 @@
     {:else if section === "settings"}
       <Settings {status} />
     {:else if section === "shoots"}
-      <Later title={t.shoots.title} lead={t.shoots.lead} note={t.shoots.soon} />
+      <Shoots lightroom={status?.lightroom ?? false} />
     {:else}
       <Later title={t.looks.title} lead={t.looks.lead} note={t.looks.soon} />
     {/if}

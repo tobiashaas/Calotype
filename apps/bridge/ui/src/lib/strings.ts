@@ -5,6 +5,8 @@ export const t = {
   engine: { local: "Lokal", remote: "Server" },
   status: {
     connected: "Bridge läuft",
+    lightroom: "Lightroom verbunden",
+    noLightroom: "Lightroom nicht verbunden",
     offline: "Bridge nicht erreichbar",
     preparing: (n: number) => `${n} Fotos in Vorbereitung`,
   },
@@ -24,8 +26,13 @@ export const t = {
   },
   shoots: {
     title: "Shoots",
-    lead: "Hier erscheinen die Ordner deines offenen Lightroom-Katalogs als Shoots.",
-    soon: "Kommt mit dem Befehlskanal zum Plugin (Phase 2, nächster Schritt).",
+    lead: "Die Ordner deines offenen Lightroom-Katalogs. Jeder Ordner mit Fotos ist ein Shoot.",
+    noLightroom: "Lightroom ist nicht verbunden. Öffne Lightroom Classic mit dem Calotype-Zusatzmodul.",
+    loading: "Lese die Ordner aus Lightroom …",
+    reload: "Neu laden",
+    photos: (n: number) => (n === 1 ? "1 Foto" : `${n.toLocaleString("de")} Fotos`),
+    empty: "Dieser Katalog hat noch keine Ordner mit Fotos.",
+    catalog: "Katalog",
   },
   looks: {
     title: "Looks",
@@ -35,6 +42,7 @@ export const t = {
   settings: {
     title: "Einstellungen",
     engine: "Rechnet auf",
+    lightroom: "Lightroom",
     engineLocal: "diesem Rechner (ohne Server)",
     engineRemote: (url: string) => `dem Server ${url}`,
     reachable: "erreichbar",

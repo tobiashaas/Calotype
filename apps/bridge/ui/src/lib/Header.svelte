@@ -38,13 +38,15 @@
     {/each}
   </nav>
   <div class="state" title={status ? status.data_dir : ""}>
-    <span class="dot" class:ok={!!status}></span>
+    <span class="dot" class:ok={!!status?.lightroom} class:half={!!status && !status.lightroom}></span>
     {#if !status}
       {t.status.offline}
     {:else if preparing > 0}
       {t.status.preparing(preparing)}
+    {:else if !status.lightroom}
+      {t.status.noLightroom}
     {:else}
-      {t.status.connected} · {t.engine[status.engine]}
+      {t.status.lightroom} · {t.engine[status.engine]}
     {/if}
   </div>
 </header>
@@ -92,6 +94,7 @@
   }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }
   .dot.ok { background: var(--ok); }
+  .dot.half { background: var(--warn); }
   @media (width < 1050px) {
     nav span { display: none; }
   }

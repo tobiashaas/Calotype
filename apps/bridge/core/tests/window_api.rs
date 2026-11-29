@@ -90,3 +90,79 @@ async fn only_the_window_may_call_from_a_webview() {
     }
     assert_eq!(preflight("https://example.com").await, None);
 }
+
+async fn send(
+    st: &Arc<AppState>,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .header("x-calotype-token", TOKEN)
+        .body(
+            body.map(|b| Body::from(b.to_string()))
+                .unwrap_or_else(Body::empty),
+        )
+        .unwrap();
+    let resp = server::router(st.clone()).oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn the_window_reaches_lightroom_through_the_plugin_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(dir.path());
+    let folders = serde_json::json!({ "command": "folders", "args": {} });
+
+    // Lightroom not there yet: nothing would pick the command up.
+    let (code, _) = send(&st, "POST", "/v1/plugin/commands", Some(folders.clone())).await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        send(&st, "GET", "/v1/status", None).await.1["lightroom"],
+        false
+    );
+
+    // The plugin polls (always, not only in test mode).
+    let (code, _) = send(&st, "GET", "/v1/plugin/next", None).await;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+    assert_eq!(
+        send(&st, "GET", "/v1/status", None).await.1["lightroom"],
+        true
+    );
+
+    // Test commands stay off without automation; the window's commands go through.
+    let write = serde_json::json!({ "command": "set_develop_settings", "args": {} });
+    let (code, _) = send(&st, "POST", "/v1/plugin/commands", Some(write)).await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    let (code, cmd) = send(&st, "POST", "/v1/plugin/commands", Some(folders)).await;
+    assert_eq!(code, StatusCode::ACCEPTED);
+    let id = cmd["id"].as_u64().unwrap();
+
+    let (_, next) = send(&st, "GET", "/v1/plugin/next", None).await;
+    assert_eq!(
+        (next["id"].as_u64(), next["command"].as_str()),
+        (Some(id), Some("folders"))
+    );
+    let result = serde_json::json!({ "ok": true, "result": { "folders": [] } });
+    let (code, _) = send(
+        &st,
+        "POST",
+        &format!("/v1/plugin/commands/{id}/result"),
+        Some(result),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let (_, done) = send(&st, "GET", &format!("/v1/plugin/commands/{id}"), None).await;
+    assert_eq!(
+        (done["status"].as_str(), done["ok"].as_bool()),
+        (Some("done"), Some(true))
+    );
+}

@@ -134,6 +134,91 @@ paths:
               schema: { $ref: "#/components/schemas/JobState" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { description: Unknown job }
+  /v1/plugin/next:
+    get:
+      operationId: pluginNextCommand
+      summary: The plugin asks for the next command for Lightroom (polled every 2 s)
+      description: >-
+        Polling is also how the Bridge knows Lightroom is there (`lightroom` in `/v1/status`).
+        The command is marked running; the plugin posts its result to
+        `/v1/plugin/commands/{id}/result`.
+      security: [{ token: [] }]
+      responses:
+        "200":
+          description: A command
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PluginCommand" }
+        "204": { description: Nothing to do }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /v1/plugin/commands:
+    post:
+      operationId: sendPluginCommand
+      summary: The window sends a command for Lightroom
+      description: >-
+        Window commands: ping, folders, select, apply, train, look_presets. Test commands
+        (develop settings, probes …) only with `"automation": true` in bridge.json.
+      security: [{ token: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [command]
+              properties:
+                command: { type: string }
+                args: { type: object, additionalProperties: true }
+      responses:
+        "202":
+          description: Queued for the plugin
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PluginCommand" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { description: Unknown command (or a test command without automation) }
+        "503": { description: Lightroom is not connected — nothing would pick the command up }
+  /v1/plugin/commands/{id}:
+    get:
+      operationId: getPluginCommand
+      summary: A command's state and, once done, its result
+      security: [{ token: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: The command
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PluginCommand" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: Unknown (or finished more than 10 minutes ago) }
+  /v1/plugin/commands/{id}/result:
+    post:
+      operationId: postPluginCommandResult
+      summary: The plugin reports how a command went
+      security: [{ token: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ok]
+              properties:
+                ok: { type: boolean }
+                result: { description: "The command's result, or { error } when ok is false" }
+      responses:
+        "200":
+          description: Stored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PluginCommand" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: Unknown command }
   /v1/status:
     get:
       operationId: bridgeStatus
@@ -149,13 +234,14 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [version, port, engine, api_base_url, api_reachable, data_dir, photos, jobs]
+                required: [version, port, engine, lightroom, api_base_url, api_reachable, data_dir, photos, jobs]
                 properties:
                   version: { type: string }
                   port: { type: integer }
                   engine: { type: string, enum: [local, remote] }
                   api_base_url: { type: string }
                   api_reachable: { type: boolean, description: "remote: the server answers; local: always true" }
+                  lightroom: { type: boolean, description: the plugin polled within the last 10 s }
                   data_dir: { type: string }
                   photos:
                     type: array
@@ -233,6 +319,18 @@ components:
             properties:
               error: { type: string }
   schemas:
+    PluginCommand:
+      type: object
+      required: [id, command, args, status, created_at]
+      properties:
+        id: { type: integer }
+        command: { type: string }
+        args: { type: object, additionalProperties: true }
+        status: { type: string, enum: [pending, running, done] }
+        ok: { type: boolean, nullable: true }
+        result: { nullable: true, description: "The plugin's answer (folders: { catalog, folders: [{ id, parent, depth, name, path, photos }] })" }
+        created_at: { type: integer }
+        finished_at: { type: integer, nullable: true }
     BridgePhotoV1:
       type: object
       additionalProperties: true

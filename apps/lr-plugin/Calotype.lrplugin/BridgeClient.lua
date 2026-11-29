@@ -150,12 +150,13 @@ function BridgeClient.deleteProfile(profileId)
   return request("DELETE", "/v1/profiles/" .. profileId)
 end
 
-function BridgeClient.automationNext()
-  return request("GET", "/v1/automation/next")
+--- The next command for Lightroom (from the window or a test), or BridgeClient.NO_CONTENT.
+function BridgeClient.pluginNext()
+  return request("GET", "/v1/plugin/next")
 end
 
-function BridgeClient.automationResult(id, ok, result)
-  return request("POST", "/v1/automation/commands/" .. tostring(id) .. "/result", { ok = ok, result = result })
+function BridgeClient.pluginResult(id, ok, result)
+  return request("POST", "/v1/plugin/commands/" .. tostring(id) .. "/result", { ok = ok, result = result })
 end
 
 return BridgeClient

@@ -438,6 +438,50 @@ test("automation: ping, list, read and restore develop settings", function()
   eq(photos[1].applied.Exposure2012, 0.7, "applied to photo")
 end)
 
+test("plugin channel: folders of the catalog as Shoots, depth-first with photo counts", function()
+  local Commands = require "AutomationCommands"
+  local function folder(_, name, path, n, children)
+    local photos = {}
+    for i = 1, n do photos[i] = fakePhoto(name .. i, "RAW") end
+    return {
+      getName = function() return name end,
+      getPath = function() return path end,
+      getPhotos = function(_, recursive) assert(recursive == false, "own photos only"); return photos end,
+      getChildren = function() return children or {} end,
+    }
+  end
+  local catalog = fakeCatalog({})
+  catalog.getFolders = function()
+    return {
+      folder(1, "2026", "D:/Fotos/2026", 0, {
+        folder(2, "Marryween", "D:/Fotos/2026/Marryween", 3),
+        folder(3, "Kita", "D:/Fotos/2026/Kita", 2),
+      }),
+    }
+  end
+  local ok, r = Commands.run(catalog, { command = "folders", args = {} }, { tests = false })
+  eq(ok, true, "folders is a window command")
+  eq(#r.folders, 3, "every folder")
+  eq(r.folders[2].name, "Marryween", "depth-first")
+  eq(r.folders[2].parent, 1, "parent id")
+  eq(r.folders[2].depth, 1, "depth")
+  eq(r.folders[2].photos, 3, "own photos")
+  eq(r.catalog, "C:/test.lrcat", "catalog path")
+end)
+
+test("plugin channel: test commands only in test mode", function()
+  local Commands = require "AutomationCommands"
+  local catalog = fakeCatalog({ fakePhoto("a", "RAW") })
+  local write = { command = "set_develop_settings", args = { settings = { a = { Exposure2012 = 1 } } } }
+  local ok, r = Commands.run(catalog, write, { tests = false })
+  eq(ok, false, "refused without automation")
+  assert(r.error:find("unknown"), r.error)
+  ok = Commands.run(catalog, write, { tests = true })
+  eq(ok, true, "allowed with automation")
+  ok = Commands.run(catalog, { command = "ping", args = {} }, { tests = false })
+  eq(ok, true, "ping is a window command")
+end)
+
 test("automation: refuses unknown commands and reports errors instead of crashing", function()
   local Commands = require "AutomationCommands"
   local catalog = fakeCatalog({})
@@ -1036,25 +1080,35 @@ test("manage profiles: rename and delete through the Bridge", function()
   eq(ok, false, "unknown profile")
 end)
 
-test("automation init runs in a Lightroom-like plugin environment", function()
+test("plugin channel init runs in a Lightroom-like plugin environment", function()
   fake.files[CONFIG_PATH] = Json.encode({ port = 1, token = "t", automation = false })
-  local started
+  local task
   local prefs = {}
   sdk.LrPrefs = { prefsForPlugin = function() return prefs end }
-  sdk.LrTasks.startAsyncTask = function(fn) started = true; fn() end
+  sdk.LrTasks.startAsyncTask = function(fn) task = fn end
   -- Like Lightroom: the plugin's own environment, no _G, unknown names are an error.
   -- (Reading _G aborted the real start without any message.)
-  local env = { import = import, LOC = LOC, require = require, pcall = pcall,
+  local env = { import = import, LOC = LOC, require = require, pcall = pcall, math = math,
                 tostring = tostring, tonumber = tonumber, type = type, error = error }
   setmetatable(env, { __index = function(_, name) error("undefined global " .. tostring(name), 2) end })
   local chunk = assert(loadfile(PLUGIN .. "Automation.lua"))
   setfenv(chunk, env)
   local ok, err = pcall(chunk)
   eq(ok, true, "init: " .. tostring(err))
-  eq(started, true, "task started")
+  eq(type(task), "function", "task started")
   eq(prefs.automationGeneration, 1, "generation in prefs")
   ok, err = pcall(chunk)
   eq(prefs.automationGeneration, 2, "reload takes the next generation")
+
+  -- The channel runs without test mode too; a newer generation ends it. Here the Bridge is
+  -- unreachable (port 1): it waits, and the "reload" during the wait ends the loop.
+  local sleep, waits = sdk.LrTasks.sleep, {}
+  unreachable()
+  sdk.LrTasks.sleep = function(s) waits[#waits + 1] = s; prefs.automationGeneration = 99 end
+  task()
+  sdk.LrTasks.sleep = sleep
+  eq(#waits, 1, "polled once, then ended")
+  eq(waits[1], 5, "Bridge away: waits longer than the 2 s poll")
 end)
 
 test("menu scripts compile", function()
