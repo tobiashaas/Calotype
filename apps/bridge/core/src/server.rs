@@ -553,7 +553,19 @@ async fn plugin_result(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    match state.automation.finish(id, req.ok, req.result) {
+    // Lightroom's previews are far larger than the window shows: scaled down here, once.
+    let is_thumbnails = state
+        .automation
+        .get(id)
+        .is_some_and(|c| c.command == "thumbnails");
+    let result = if req.ok && is_thumbnails {
+        tokio::task::spawn_blocking(move || crate::automation::shrink_thumbnails(req.result))
+            .await
+            .unwrap_or(Value::Null)
+    } else {
+        req.result
+    };
+    match state.automation.finish(id, req.ok, result) {
         Some(cmd) => Json(cmd).into_response(),
         None => error(StatusCode::NOT_FOUND, "unknown command"),
     }
