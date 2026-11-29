@@ -19,7 +19,7 @@ Terms follow [`GLOSSARY.md`](../../GLOSSARY.md): the app is the *Bridge with a w
 | Topic | Decision |
 |---|---|
 | Audience | Other photographers from the first release on (installer, no command line) |
-| Platforms | Windows first; macOS afterwards as its own step |
+| Platforms | Windows first; macOS afterwards as its own step; Linux supported too (decided 2026-11-29) — CI builds `.deb` and AppImage from the first release on, but without Lightroom Classic (no Linux version) it is folder mode only, so it becomes useful with the RAW preview (phase 8) |
 | Lightroom | Lightroom first. The window is the brain (decides, shows), the plugin the hand (only it writes the catalog while Lightroom is open). The app installs and updates the plugin |
 | Shoot | One folder in the Lightroom catalog (collections later); the same thing as a folder in folder mode |
 | Workflow | Cull → Edit → Restore. The living Profile is the core; Restore is optional and last |
@@ -105,6 +105,8 @@ Each phase ends with something that works. Phases 0–3 make the first release.
 
 ### Phase 3 — Shipping the first release (Windows)
 
+- CI builds the Linux packages (`.deb`, AppImage) next to the Windows installer — unadvertised
+  until phase 8, but kept building so the platform does not rot.
 - Installer with the plugin (installed into Lightroom's modules folder), tray mode and
   autostart (closing the window keeps the Bridge running), updater on GitHub Releases.
 - SignPath application and signed builds; third-party notices (incl. LGPL of `rawler` once
@@ -139,10 +141,23 @@ Each phase ends with something that works. Phases 0–3 make the first release.
 - CoreML execution provider, macOS build, unsigned distribution with instructions and a
   Homebrew cask; plugin install path for Lightroom on macOS.
 
-### Later
+### Phase 8 — Folder mode in the window, and Linux
 
 - Approximate RAW preview with `rawler`, which makes the window useful in folder mode
-  (Edit shows a picture, not only values).
+  (Edit shows a picture, not only values): exposure, white balance, tone, curve on the decoded
+  RAW — never Lightroom-identical.
+- Linux as a full platform: `.deb` and AppImage from CI (built since the first release),
+  folder mode as its workflow (Lightroom Classic has no Linux version), ONNX Runtime on the CPU,
+  CUDA where available. Local builds and tries work in WSL (WSLg shows the window).
+- GPUs on Linux (open): the prebuilt ONNX Runtime of `ort` is CPU only there. AMD needs the
+  ROCm / MIGraphX execution provider, Intel (integrated, Arc, NPU) OpenVINO — both mean building
+  and shipping our own ONNX Runtime; NVIDIA via CUDA. Until then Linux runs on the CPU. (On
+  Windows DirectML covers AMD, Intel and NVIDIA; on macOS CoreML / Metal covers them too.)
+- Not here: darktable / RawTherapee, which Linux photographers use — they read XMP but keep
+  their own develop settings; writing for them is the separate "other raw converters" item.
+
+### Later
+
 - Collections as Shoots; starter Profiles riding along with the installer (TODO 8.9).
 
 ---

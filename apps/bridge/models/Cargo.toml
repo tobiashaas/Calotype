@@ -1,0 +1,18 @@
+[package]
+name = "calotype-models"
+description = "Calotype's model files (download, SHA-256, cache) and the image features the edit pipeline learns from (ADR 009, 013)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "calotype_models"
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
+sha2 = "0.10"
+ureq = "3"
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "tls-native", "api-31"] }
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -205,7 +205,7 @@ Checked against the "What's new" page and Lightroom 16.0's own presets (`Resourc
 ## Phase 8 — Calotype 2.0 (next milestone)
 
 Sources and what we take from each: [`docs/RESEARCH.md`](docs/RESEARCH.md). The app itself —
-local only, Rust only, Svelte window, phases 0–7 — is planned in
+local only, Rust only, Svelte window, phases 0–8 (Linux with phase 8) — is planned in
 [`docs/plan/desktop-app.md`](docs/plan/desktop-app.md) (ADR 008–012); 8.1, 8.7, 8.8 and 8.9 are
 parts of it.
 
