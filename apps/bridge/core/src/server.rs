@@ -28,6 +28,7 @@ type Shared = Arc<AppState>;
 pub fn router(state: Shared) -> Router {
     let v1 = Router::new()
         .route("/v1/photos", post(register_photo))
+        .route("/v1/photos/states", post(photo_states))
         .route("/v1/photos/{uuid}", get(photo_state))
         .route("/v1/jobs/train", post(queue_train))
         .route("/v1/jobs/edit", post(queue_edit))
@@ -344,6 +345,50 @@ async fn profiles(State(state): State<Shared>) -> Response {
         Ok(v) => Json(v).into_response(),
         Err(e) => error(StatusCode::BAD_GATEWAY, format!("server API: {e}")),
     }
+}
+
+#[derive(Deserialize)]
+struct StatesReq {
+    photos: Vec<StatePhoto>,
+}
+
+#[derive(Deserialize)]
+struct StatePhoto {
+    uuid: String,
+    format_type: calotype_edit::sliders::FormatType,
+    #[serde(default)]
+    settings: Value,
+}
+
+/// The window's Shoot: per photo `open`, `applied` or `corrected`, from the photo's current
+/// settings (read by the plugin) against Calotype's results. `unknown` on the server engine.
+async fn photo_states(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let req: StatesReq = match parse(body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    if req.photos.len() > 20_000 {
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "at most 20,000 photos per call",
+        );
+    }
+    let photos: Vec<_> = req
+        .photos
+        .into_iter()
+        .map(|p| (p.uuid, p.settings, p.format_type))
+        .collect();
+    let states = match state.engine.photo_states(&photos) {
+        None => vec!["unknown"; photos.len()],
+        Some(Ok(states)) => states,
+        Some(Err(e)) => return internal(e),
+    };
+    let map: Map<String, Value> = photos
+        .iter()
+        .zip(states)
+        .map(|((uuid, _, _), s)| (uuid.clone(), json!(s)))
+        .collect();
+    Json(json!({ "states": map })).into_response()
 }
 
 /// A profile id goes into the server's URL: only a UUID's characters, nothing that could

@@ -41,6 +41,7 @@ local sdk = {
     }
   end,
   LrTasks = { sleep = function() end, pcall = pcall },
+  LrStringUtils = { encodeBase64 = function(s) return "b64:" .. s end },
   LrApplication = { versionString = function() return "15.0 (test)" end },
   LrApplicationView = { switchToModule = function() end },
   LrPrefs = { prefsForPlugin = function() return {} end },
@@ -467,6 +468,55 @@ test("plugin channel: folders of the catalog as Shoots, depth-first with photo c
   eq(r.folders[2].depth, 1, "depth")
   eq(r.folders[2].photos, 3, "own photos")
   eq(r.catalog, "C:/test.lrcat", "catalog path")
+end)
+
+test("plugin channel: a Shoot's photos with their state keys, and Lightroom's thumbnails", function()
+  local Commands = require "AutomationCommands"
+  local a = fakePhoto("a", "RAW", { Exposure2012 = 0.3, Temperature = 5100, Clarity2012 = 9 })
+  local b = fakePhoto("b", "JPG")
+  a.requestJpegThumbnail = function(_, w, h, cb) cb("jpeg-a-" .. w .. "x" .. h); return {} end
+  b.requestJpegThumbnail = function(_, _, _, cb) cb(nil, "no preview"); return {} end
+  local catalog = fakeCatalog({ a, b })
+  local shoot = {
+    getPath = function() return "D:/Shoot" end,
+    getChildren = function() return {} end,
+    getPhotos = function() return { b, a } end,
+  }
+  catalog.getFolders = function()
+    return { { getPath = function() return "D:" end, getChildren = function() return { shoot } end } }
+  end
+  local times = { a = 100, b = 200 }
+  catalog.batchGetRawMetadata = function(_, list, keys)
+    local out = {}
+    for _, p in ipairs(list) do
+      local m = {}
+      for _, k in ipairs(keys) do m[k] = p:getRawMetadata(k) end
+      m.dateTimeOriginal = times[m.uuid]
+      out[p] = m
+    end
+    return out
+  end
+  catalog.batchGetFormattedMetadata = function(_, list)
+    local out = {}
+    for _, p in ipairs(list) do out[p] = { fileName = p:getRawMetadata("uuid") .. ".CR3" } end
+    return out
+  end
+
+  local ok, r = Commands.run(catalog, { command = "folder_photos", args = { path = "D:/Shoot" } }, { tests = false })
+  eq(ok, true, "folder_photos is a window command: " .. tostring(r and r.error))
+  eq(#r.photos, 2, "both photos")
+  eq(r.photos[1].uuid, "a", "capture order")
+  eq(r.photos[1].format_type, "raw", "format type")
+  eq(r.photos[1].settings.Exposure2012, 0.3, "state key")
+  eq(r.photos[1].settings.Clarity2012, nil, "only the state keys")
+  ok, r = Commands.run(catalog, { command = "folder_photos", args = { path = "D:/Nope" } }, { tests = false })
+  eq(ok, false, "unknown folder is an error")
+
+  ok, r = Commands.run(catalog, { command = "thumbnails", args = { uuids = { "a", "b", "x" }, size = 5000 } },
+    { tests = false })
+  eq(ok, true, "thumbnails is a window command")
+  eq(r.thumbnails.a, "b64:jpeg-a-640x640", "base64, size capped")
+  eq(r.thumbnails.b, nil, "no preview: left out")
 end)
 
 test("plugin channel: test commands only in test mode", function()

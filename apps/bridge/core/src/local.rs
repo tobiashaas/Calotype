@@ -203,6 +203,37 @@ impl LocalEngine {
         lock(&self.inner.store).put_photo(uuid, settings, exif, &vector, FEATURE_VERSION)
     }
 
+    /// A photo's state for the window: `open` (no Calotype result), `applied` (still holds
+    /// Calotype's latest result) or `corrected` (moved since) — the no-self-learning guard's
+    /// reading of the same data.
+    pub fn photo_state(
+        &self,
+        uuid: &str,
+        settings: &Value,
+        format: FormatType,
+    ) -> Result<&'static str> {
+        let results = lock(&self.inner.store).results_for_photo(uuid)?;
+        let Some(applied) = results.first() else {
+            return Ok("open");
+        };
+        let earlier: Vec<Settings> = results[1..]
+            .iter()
+            .map(|r| self::settings(&r.lr_settings))
+            .collect();
+        Ok(
+            if unchanged_since(
+                &self::settings(&applied.lr_settings),
+                &self::settings(settings),
+                format,
+                &earlier,
+            ) {
+                "applied"
+            } else {
+                "corrected"
+            },
+        )
+    }
+
     /// The engine's store (for `migrate`).
     pub fn store(&self) -> MutexGuard<'_, LocalStore> {
         lock(&self.inner.store)

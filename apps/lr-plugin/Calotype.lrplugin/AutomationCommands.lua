@@ -10,6 +10,7 @@ local LrApplication = import "LrApplication"
 local LrApplicationView = import "LrApplicationView"
 local LrDevelopController = import "LrDevelopController"
 local LrProgressScope = import "LrProgressScope"
+local LrStringUtils = import "LrStringUtils"
 local LrTasks = import "LrTasks"
 
 local Actions = require "Actions"
@@ -22,7 +23,10 @@ local PhotoData = require "PhotoData"
 local Commands = {}
 
 --- The window's commands (same list as the Bridge's PLUGIN_COMMANDS).
-Commands.PLUGIN = { ping = true, folders = true, select = true, apply = true, train = true, look_presets = true }
+Commands.PLUGIN = {
+  ping = true, folders = true, folder_photos = true, thumbnails = true, select = true,
+  apply = true, train = true, look_presets = true,
+}
 
 -- Catalog calls yield, and Lua 5.1's pcall cannot yield ("Yielding is not allowed within a C
 -- or metamethod call", found in the first automated run). LrTasks.pcall can.
@@ -496,6 +500,81 @@ function Commands.folders(catalog)
   end
   for _, root in ipairs(catalog:getFolders()) do walk(root, nil, 0) end
   return Json.object({ catalog = catalog:getPath(), folders = out })
+end
+
+--- Develop keys a photo's state is read from (the sliders Calotype sets + white balance).
+local STATE_KEYS = { "Exposure2012", "Contrast2012", "Highlights2012", "Shadows2012", "Whites2012",
+  "Blacks2012", "Temperature", "Tint", "IncrementalTemperature", "IncrementalTint", "Vibrance",
+  "Saturation", "WhiteBalance" }
+
+local function findFolder(catalog, path)
+  local function walk(folders)
+    for _, folder in ipairs(folders) do
+      if folder:getPath() == path then return folder end
+      local found = walk(folder:getChildren())
+      if found then return found end
+    end
+  end
+  return walk(catalog:getFolders())
+end
+
+--- A Shoot's photos (the folder's own, not its subfolders'), in capture order: uuid, file
+--- name, format, rating, pick, capture time and the develop keys its state is read from.
+function Commands.folder_photos(catalog, args)
+  local folder = findFolder(catalog, args.path)
+  if not folder then error("no folder " .. tostring(args.path)) end
+  local photos = folder:getPhotos(false)
+  local raw = catalog:batchGetRawMetadata(photos, { "uuid", "fileFormat", "rating", "pickStatus",
+    "dateTimeOriginal", "isVirtualCopy" })
+  local names = catalog:batchGetFormattedMetadata(photos, { "fileName", "copyName" })
+  local out = {}
+  for _, photo in ipairs(photos) do
+    local m, f = raw[photo] or {}, names[photo] or {}
+    local all = photo:getDevelopSettings() or {}
+    local settings = Json.object({})
+    for _, k in ipairs(STATE_KEYS) do settings[k] = all[k] end
+    out[#out + 1] = Json.object({
+      uuid = m.uuid, name = f.fileName, copy_name = f.copyName, file_format = m.fileFormat,
+      format_type = PhotoData.formatType(m.fileFormat), rating = m.rating, pick_status = m.pickStatus,
+      virtual_copy = m.isVirtualCopy, captured = m.dateTimeOriginal, settings = settings,
+    })
+  end
+  table.sort(out, function(a, b)
+    if (a.captured or 0) ~= (b.captured or 0) then return (a.captured or 0) < (b.captured or 0) end
+    return tostring(a.name) < tostring(b.name)
+  end)
+  return Json.object({ path = args.path, photos = out })
+end
+
+local THUMB_MAX, THUMB_BATCH, THUMB_WAIT = 640, 48, 10
+
+--- Lightroom's own previews of these photos — with the photographer's edits — as base64 JPEGs
+--- (at most THUMB_BATCH per call, longest side args.size, at most THUMB_MAX).
+function Commands.thumbnails(catalog, args)
+  local size = math.min(tonumber(args.size) or 320, THUMB_MAX)
+  local out = Json.object({})
+  local count = 0
+  for _, uuid in ipairs(args.uuids or {}) do
+    count = count + 1
+    if count > THUMB_BATCH then break end
+    local photo = catalog:findPhotoByUuid(uuid)
+    if photo then
+      local data, done = nil, false
+      -- Keep the request referenced until the callback ran: Lightroom cancels it when collected.
+      local request = photo:requestJpegThumbnail(size, size, function(jpeg)
+        if jpeg and not data then data = jpeg end
+        done = true
+      end)
+      local waited = 0
+      while not done and waited < THUMB_WAIT do
+        LrTasks.sleep(0.05)
+        waited = waited + 0.05
+      end
+      request = nil -- luacheck: ignore (only kept alive until here)
+      if data then out[uuid] = LrStringUtils.encodeBase64(data) end
+    end
+  end
+  return Json.object({ thumbnails = out })
 end
 
 --- Run one command; returns ok, result (result = { error = message } on failure).

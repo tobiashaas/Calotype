@@ -4,6 +4,7 @@
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { Folder01Icon, RefreshIcon } from "@hugeicons/core-free-icons";
   import { api, type Folder } from "../lib/api";
+  import ShootView from "./ShootView.svelte";
   import { t } from "../lib/strings";
 
   let { lightroom }: { lightroom: boolean } = $props();
@@ -13,6 +14,7 @@
   let loading = $state(false);
   let tried = false; // load once by itself; after that only on "Neu laden"
   let error = $state<string | null>(null);
+  let opened = $state<Folder | null>(null);
 
   const shoots = $derived((folders ?? []).filter((f) => f.photos > 0));
 
@@ -43,6 +45,9 @@
   });
 </script>
 
+{#if opened}
+  <ShootView folder={opened} onback={() => (opened = null)} />
+{:else}
 <section>
   <div class="head">
     <div>
@@ -70,17 +75,20 @@
     <ul>
       {#each shoots as f (f.path)}
         <li>
-          <span class="icon"><HugeiconsIcon icon={Folder01Icon} size={20} /></span>
-          <div class="text">
-            <h2>{f.name}</h2>
-            <p class="where" title={f.path}>{where(f)}</p>
-          </div>
-          <span class="count">{t.shoots.photos(f.photos)}</span>
+          <button class="card" onclick={() => (opened = f)} aria-label={t.shoots.open(f.name)}>
+            <span class="icon"><HugeiconsIcon icon={Folder01Icon} size={20} /></span>
+            <span class="text">
+              <span class="title">{f.name}</span>
+              <span class="where" title={f.path}>{where(f)}</span>
+            </span>
+            <span class="count">{t.shoots.photos(f.photos)}</span>
+          </button>
         </li>
       {/each}
     </ul>
   {/if}
 </section>
+{/if}
 
 <style>
   section { max-width: 1100px; }
@@ -110,7 +118,9 @@
   @media (width >= 900px) {
     ul { grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); }
   }
-  li {
+  .card {
+    width: 100%;
+    text-align: left;
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
@@ -120,8 +130,10 @@
     border: 1px solid var(--line);
     border-radius: var(--radius);
   }
+  .card:hover { border-color: var(--text-faint); background: var(--surface-2); }
   .icon { color: var(--accent); display: grid; }
-  h2 { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .text { display: grid; min-width: 0; }
+  .title { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .where { margin: 2px 0 0; color: var(--text-faint); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .count { color: var(--text-dim); font-size: 13px; white-space: nowrap; }
   .note {
