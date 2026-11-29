@@ -1,0 +1,305 @@
+//! The Engine seam (ADR 013): what runs a job — train, edit, cull — for the outbox.
+//!
+//! The outbox keeps what every engine needs: the queue in SQLite, retries with backoff,
+//! photos that are not ready yet, the job's state for the plugin. The engine does the work:
+//! it takes a photo's preview and metadata (`prepare`), accepts a job over prepared photos
+//! (`submit`) and reports how it went (`check`), results keyed by catalog UUID.
+//!
+//! Adapters: [`RemoteEngine`] is the server path (FastAPI + Python workers, ADR 004); a
+//! `LocalEngine` (the Rust pipeline, ADR 009) joins as a second variant. The same job through
+//! both is the parity check of the port.
+
+use std::collections::HashMap;
+
+use serde_json::{json, Value};
+
+use crate::api_client::{ApiClient, ApiError, EditResult, ServerAnswer};
+use crate::db::{JobRow, PhotoRow};
+
+/// A photo for the engine: its unedited preview and what the plugin / folder mode know about it.
+pub struct PhotoInput {
+    pub uuid: String,
+    pub jpeg: Vec<u8>,
+    pub photo: PhotoRow,
+    /// The camera's measured colour temperature, read from the RAW (absent for other files).
+    pub measured_kelvin: Option<u32>,
+}
+
+/// What came of preparing a photo.
+#[derive(Debug)]
+pub enum Prepared {
+    /// Ready for jobs, known to the engine by this id.
+    Ready(String),
+    /// Temporary trouble (engine unreachable …): try again later.
+    Later(String),
+    /// Rejected for good.
+    Failed(String),
+}
+
+/// What came of one step of a job.
+#[derive(Debug)]
+pub enum Step {
+    /// The engine took the job under this id; check back later.
+    Submitted {
+        engine_job_id: String,
+        /// Train: the new profile; edit: the profile of the request.
+        profile_id: Option<String>,
+    },
+    /// Still queued or running (the engine's status word, shown to the plugin).
+    Running(String),
+    /// Done. Edit / cull: results keyed by catalog UUID; train: none.
+    Completed(Option<Value>),
+    /// Failed for good, with the engine's failure code when it has one.
+    Failed {
+        reason: String,
+        code: Option<String>,
+    },
+    /// Temporary trouble: try again later.
+    Later(String),
+}
+
+pub enum Engine {
+    Remote(RemoteEngine),
+}
+
+impl Engine {
+    pub fn remote(base_url: &str) -> Self {
+        Engine::Remote(RemoteEngine::new(base_url))
+    }
+
+    pub async fn prepare(&self, input: PhotoInput) -> Prepared {
+        match self {
+            Engine::Remote(e) => e.prepare(input).await,
+        }
+    }
+
+    /// Hand a job over its prepared photos (`photo_ids` from [`Prepared::Ready`]).
+    pub async fn submit(&self, job: &JobRow, photo_ids: Vec<String>) -> Step {
+        match self {
+            Engine::Remote(e) => e.submit(job, photo_ids).await,
+        }
+    }
+
+    /// How a submitted job is doing; `uuid_by_photo` maps the engine's photo ids back.
+    pub async fn check(
+        &self,
+        job: &JobRow,
+        engine_job_id: &str,
+        uuid_by_photo: &HashMap<String, String>,
+    ) -> Step {
+        match self {
+            Engine::Remote(e) => e.check(job, engine_job_id, uuid_by_photo).await,
+        }
+    }
+
+    pub async fn reachable(&self) -> bool {
+        match self {
+            Engine::Remote(e) => e.api.health().await,
+        }
+    }
+
+    /// Point the engine at another server address (remote only).
+    pub fn set_address(&self, url: &str) {
+        match self {
+            Engine::Remote(e) => e.api.set_base_url(url),
+        }
+    }
+
+    pub async fn profiles(&self) -> Result<Value, ApiError> {
+        match self {
+            Engine::Remote(e) => e.api.list_profiles().await,
+        }
+    }
+
+    pub async fn update_profile(
+        &self,
+        profile_id: &str,
+        body: &Value,
+    ) -> Result<ServerAnswer, reqwest::Error> {
+        match self {
+            Engine::Remote(e) => e.api.update_profile(profile_id, body).await,
+        }
+    }
+
+    pub async fn delete_profile(&self, profile_id: &str) -> Result<ServerAnswer, reqwest::Error> {
+        match self {
+            Engine::Remote(e) => e.api.delete_profile(profile_id).await,
+        }
+    }
+}
+
+/// The server path: previews uploaded to `POST /v1/photos`, jobs submitted with a stable
+/// `Idempotency-Key` (safe to resend after a crash) and polled until they end.
+pub struct RemoteEngine {
+    api: ApiClient,
+}
+
+impl RemoteEngine {
+    pub fn new(base_url: &str) -> Self {
+        Self {
+            api: ApiClient::new(base_url),
+        }
+    }
+
+    async fn prepare(&self, input: PhotoInput) -> Prepared {
+        let metadata = upload_metadata(&input.uuid, input.photo, input.measured_kelvin);
+        match self.api.upload_photo(input.jpeg, &metadata).await {
+            Ok(created) => Prepared::Ready(created.photo_id),
+            Err(ApiError::Transient(msg)) => Prepared::Later(msg),
+            Err(ApiError::Permanent(msg)) => Prepared::Failed(msg),
+        }
+    }
+
+    async fn submit(&self, job: &JobRow, photo_ids: Vec<String>) -> Step {
+        let body = server_body(job, photo_ids);
+        match self
+            .api
+            .create_job(&job.kind, &body, &job.idempotency_key)
+            .await
+        {
+            Ok(accepted) => Step::Submitted {
+                engine_job_id: accepted.job_id,
+                profile_id: accepted
+                    .profile_id
+                    .or_else(|| job.request["profile_id"].as_str().map(str::to_owned)),
+            },
+            Err(ApiError::Transient(msg)) => Step::Later(msg),
+            Err(ApiError::Permanent(msg)) => Step::Failed {
+                reason: msg,
+                code: None,
+            },
+        }
+    }
+
+    async fn check(
+        &self,
+        job: &JobRow,
+        remote: &str,
+        uuid_by_photo: &HashMap<String, String>,
+    ) -> Step {
+        let snapshot = match self.api.get_job(remote).await {
+            Ok(s) => s,
+            Err(e) => return failure(e),
+        };
+        match snapshot.status.as_str() {
+            "completed" if job.kind == "edit" => match self.api.get_results(remote).await {
+                Ok(results) => Step::Completed(Some(map_results(results, uuid_by_photo))),
+                Err(e) => failure(e),
+            },
+            "completed" if job.kind == "cull" => match self.api.get_cull_results(remote).await {
+                Ok(results) => Step::Completed(Some(map_cull_results(results, uuid_by_photo))),
+                Err(e) => failure(e),
+            },
+            "completed" => Step::Completed(None),
+            "failed" => Step::Failed {
+                reason: format!(
+                    "server job failed: {}",
+                    snapshot
+                        .failure_reason
+                        .as_deref()
+                        .unwrap_or("no reason given")
+                ),
+                code: snapshot.failure_code,
+            },
+            other => Step::Running(other.to_owned()),
+        }
+    }
+}
+
+fn failure(e: ApiError) -> Step {
+    match e {
+        ApiError::Transient(msg) => Step::Later(msg),
+        ApiError::Permanent(msg) => Step::Failed {
+            reason: msg,
+            code: None,
+        },
+    }
+}
+
+/// The EXIF snapshot plus what the camera measured as colour temperature (read from the RAW;
+/// absent for files without one). Shoot calibration uses it as a feature for temperature.
+fn with_measured_light(exif: Value, light: Option<u32>) -> Value {
+    match (exif, light) {
+        (Value::Object(mut map), Some(kelvin)) => {
+            map.insert("wb_measured_kelvin".into(), json!(kelvin));
+            Value::Object(map)
+        }
+        (Value::Null, Some(kelvin)) => json!({ "wb_measured_kelvin": kelvin }),
+        (exif, _) => exif,
+    }
+}
+
+/// The upload metadata (photo-upload-v1): the plugin's extra fields, then the Bridge's own
+/// (they win over an extra field of the same name).
+fn upload_metadata(uuid: &str, photo: PhotoRow, light: Option<u32>) -> Value {
+    let mut metadata = photo.extra.as_object().cloned().unwrap_or_default();
+    for (key, value) in [
+        ("schema_version", json!("photo-upload-v1")),
+        ("lr_catalog_uuid", json!(uuid)),
+        (
+            "exif_snapshot",
+            with_measured_light(photo.exif_snapshot, light),
+        ),
+        ("lr_develop_settings", photo.lr_develop_settings),
+        ("lr_metadata", photo.lr_metadata),
+    ] {
+        metadata.insert(key.into(), value);
+    }
+    Value::Object(metadata)
+}
+
+/// Bridge request → server request: the fields the plugin sent (null ones left out, so the
+/// server's defaults apply), catalog UUIDs swapped for photo ids.
+fn server_body(job: &JobRow, photo_ids: Vec<String>) -> Value {
+    let mut body = job.request.as_object().cloned().unwrap_or_default();
+    body.remove("lr_catalog_uuids");
+    body.retain(|_, v| !v.is_null());
+    let schema = match job.kind.as_str() {
+        "cull" => "cull-request-v1",
+        "train" => "train-request-v1",
+        _ => "edit-request-v1",
+    };
+    body.insert("schema_version".into(), json!(schema));
+    body.insert("photo_ids".into(), json!(photo_ids));
+    Value::Object(body)
+}
+
+/// Culling decisions with catalog UUIDs instead of server photo ids.
+fn map_cull_results(results: Vec<Value>, uuid_by_photo: &HashMap<String, String>) -> Value {
+    let mapped: Vec<Value> = results
+        .into_iter()
+        .filter_map(|r| {
+            let uuid = uuid_by_photo.get(r["photo_id"].as_str()?)?;
+            Some(json!({
+                "lr_catalog_uuid": uuid,
+                "bucket": r["bucket"],
+                "score": r["score"],
+                "reason": r["reason"],
+                "method": r["method"],
+            }))
+        })
+        .collect();
+    Value::Array(mapped)
+}
+
+/// Edit results with catalog UUIDs; empty mask strengths and a false `kept_crop` left out.
+fn map_results(results: Vec<EditResult>, uuid_by_photo: &HashMap<String, String>) -> Value {
+    let mapped: Vec<Value> = results
+        .into_iter()
+        .filter_map(|r| {
+            let uuid = uuid_by_photo.get(&r.photo_id)?;
+            let mut out = json!({ "lr_catalog_uuid": uuid, "lr_settings": r.lr_settings });
+            if let Some(retouch) = r
+                .retouch
+                .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
+            {
+                out["retouch"] = retouch;
+            }
+            if r.kept_crop == Some(true) {
+                out["kept_crop"] = json!(true);
+            }
+            Some(out)
+        })
+        .collect();
+    Value::Array(mapped)
+}

@@ -1,7 +1,8 @@
 //! Calotype Bridge core (ADR 004).
 //!
 //! Runs a local HTTP API for the Lightroom plugin on `127.0.0.1`, keeps every request
-//! in a SQLite outbox and forwards it to the server API in the background. Usable
+//! in a SQLite outbox and hands it to the engine in the background (ADR 013; today the
+//! server API). Usable
 //! headless (`calotype-bridge-headless`) or embedded in the Tauri app.
 
 pub mod api_client;
@@ -9,6 +10,7 @@ pub mod automation;
 pub mod catalog;
 pub mod config;
 pub mod db;
+pub mod engine;
 pub mod exif;
 pub mod folder;
 pub mod looks;
@@ -27,7 +29,6 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use tokio::task::JoinHandle;
 
-use api_client::ApiClient;
 use config::BridgeConfig;
 use db::Db;
 
@@ -35,7 +36,8 @@ pub const DB_FILE: &str = "bridge.sqlite3";
 
 pub struct AppState {
     pub data_dir: PathBuf,
-    pub api: ApiClient,
+    /// Runs the jobs (ADR 013): today the server path.
+    pub engine: engine::Engine,
     config: RwLock<BridgeConfig>,
     db: Mutex<Db>,
     pub automation: automation::AutomationQueue,
@@ -55,7 +57,7 @@ pub struct StatusSnapshot {
 impl AppState {
     pub fn new(data_dir: PathBuf, config: BridgeConfig, db: Db) -> Self {
         Self {
-            api: ApiClient::new(&config.api_base_url),
+            engine: engine::Engine::remote(&config.api_base_url),
             data_dir,
             config: RwLock::new(config),
             db: Mutex::new(db),
@@ -88,7 +90,7 @@ impl AppState {
         let mut cfg = self.config.write().expect("config lock");
         cfg.api_base_url = url.trim_end_matches('/').to_string();
         config::save(&self.data_dir, &cfg)?;
-        self.api.set_base_url(&cfg.api_base_url);
+        self.engine.set_address(&cfg.api_base_url);
         Ok(())
     }
 
@@ -102,7 +104,7 @@ impl AppState {
             version: env!("CARGO_PKG_VERSION"),
             port: cfg.port,
             api_base_url: cfg.api_base_url,
-            api_reachable: self.api.health().await,
+            api_reachable: self.engine.reachable().await,
             data_dir: self.data_dir.display().to_string(),
             photos,
             jobs,

@@ -1,10 +1,11 @@
-//! Background loop: turns outbox rows into server API calls.
+//! Background loop: turns outbox rows into engine work (ADR 013).
 //!
-//! 1. Pending photos → build preview → `POST /v1/photos`.
-//! 2. Jobs waiting for photos → once all are uploaded, `POST /v1/jobs/{kind}` with a
-//!    stable `Idempotency-Key` (safe to resend after a crash).
-//! 3. Queued/running jobs → poll `GET /v1/jobs/{id}`; on completion fetch edit results
-//!    and map server photo ids back to Lightroom catalog UUIDs.
+//! 1. Pending photos → build preview → `engine.prepare`.
+//! 2. Jobs waiting for photos → once all are prepared, `engine.submit`.
+//! 3. Queued/running jobs → `engine.check` until they end; results arrive keyed by catalog UUID.
+//!
+//! The outbox owns what every engine needs: the queue in SQLite, retries with backoff and
+//! photos that are offline or broken. What a job does is the engine's business.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -12,20 +13,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
-use serde_json::{json, Value};
 
-use crate::api_client::ApiError;
 use crate::db::JobRow;
+use crate::engine::{PhotoInput, Prepared, Step};
 use crate::preview::{build_preview, PreviewError};
 use crate::AppState;
 
-/// Photos prepared and uploaded at the same time (preview building is CPU-bound,
-/// uploads wait on the network — both overlap).
+/// Photos prepared at the same time (preview building is CPU-bound, uploads wait on the
+/// network — both overlap).
 const PHOTO_BATCH: usize = 8;
 const JOB_BATCH: usize = 20;
 /// Read attempts (about a minute with the backoff) before a job goes on without a file.
 const UNREACHABLE_AFTER_ATTEMPTS: i64 = 5;
-/// Seconds between status polls of a queued/running server job.
+/// Seconds between status checks of a queued/running job.
 pub const POLL_SECS: i64 = 2;
 
 pub async fn run(state: Arc<AppState>) {
@@ -40,10 +40,10 @@ pub async fn run(state: Arc<AppState>) {
 /// One pass over everything that is due; returns how many photos it handled.
 /// Errors are logged, never fatal.
 pub async fn tick(state: &Arc<AppState>) -> usize {
-    let photos = match upload_photos(state).await {
+    let photos = match prepare_photos(state).await {
         Ok(n) => n,
         Err(e) => {
-            tracing::warn!("photo upload pass failed: {e:#}");
+            tracing::warn!("photo pass failed: {e:#}");
             0
         }
     };
@@ -53,7 +53,7 @@ pub async fn tick(state: &Arc<AppState>) -> usize {
     photos
 }
 
-async fn upload_photos(state: &Arc<AppState>) -> Result<usize> {
+async fn prepare_photos(state: &Arc<AppState>) -> Result<usize> {
     let due = state.db().due_photos(PHOTO_BATCH)?;
     let count = due.len();
     let mut tasks = tokio::task::JoinSet::new();
@@ -61,8 +61,8 @@ async fn upload_photos(state: &Arc<AppState>) -> Result<usize> {
         let state = state.clone();
         tasks.spawn(async move {
             let uuid = photo.lr_catalog_uuid.clone();
-            if let Err(e) = upload_one(&state, photo).await {
-                tracing::warn!(%uuid, "photo upload failed: {e:#}");
+            if let Err(e) = prepare_one(&state, photo).await {
+                tracing::warn!(%uuid, "photo preparation failed: {e:#}");
             }
         });
     }
@@ -70,42 +70,10 @@ async fn upload_photos(state: &Arc<AppState>) -> Result<usize> {
     Ok(count)
 }
 
-/// The EXIF snapshot plus what the camera measured as colour temperature (read from the RAW;
-/// absent for files without one). Shoot calibration uses it as a feature for temperature.
-fn with_measured_light(exif: Value, light: Option<u32>) -> Value {
-    match (exif, light) {
-        (Value::Object(mut map), Some(kelvin)) => {
-            map.insert("wb_measured_kelvin".into(), json!(kelvin));
-            Value::Object(map)
-        }
-        (Value::Null, Some(kelvin)) => json!({ "wb_measured_kelvin": kelvin }),
-        (exif, _) => exif,
-    }
-}
-
-/// The upload metadata (photo-upload-v1): the plugin's extra fields, then the Bridge's own
-/// (they win over an extra field of the same name).
-fn upload_metadata(uuid: &str, photo: crate::db::PhotoRow, light: Option<u32>) -> Value {
-    let mut metadata = photo.extra.as_object().cloned().unwrap_or_default();
-    for (key, value) in [
-        ("schema_version", json!("photo-upload-v1")),
-        ("lr_catalog_uuid", json!(uuid)),
-        (
-            "exif_snapshot",
-            with_measured_light(photo.exif_snapshot, light),
-        ),
-        ("lr_develop_settings", photo.lr_develop_settings),
-        ("lr_metadata", photo.lr_metadata),
-    ] {
-        metadata.insert(key.into(), value);
-    }
-    Value::Object(metadata)
-}
-
-async fn upload_one(state: &AppState, photo: crate::db::PhotoRow) -> Result<()> {
+async fn prepare_one(state: &AppState, photo: crate::db::PhotoRow) -> Result<()> {
     let uuid = photo.lr_catalog_uuid.clone();
     let path = PathBuf::from(&photo.file_path);
-    let (preview, light) = tokio::task::spawn_blocking(move || {
+    let (preview, measured_kelvin) = tokio::task::spawn_blocking(move || {
         (
             build_preview(&path),
             crate::whitebalance::measured_kelvin(&path),
@@ -123,14 +91,19 @@ async fn upload_one(state: &AppState, photo: crate::db::PhotoRow) -> Result<()> 
             return state.db().mark_photo_failed(&uuid, &e.to_string());
         }
     };
-    let metadata = upload_metadata(&uuid, photo, light);
-    match state.api.upload_photo(jpeg, &metadata).await {
-        Ok(created) => {
-            tracing::info!(%uuid, remote = %created.photo_id, "photo uploaded");
-            state.db().mark_photo_uploaded(&uuid, &created.photo_id)
+    let input = PhotoInput {
+        uuid: uuid.clone(),
+        jpeg,
+        photo,
+        measured_kelvin,
+    };
+    match state.engine.prepare(input).await {
+        Prepared::Ready(engine_id) => {
+            tracing::info!(%uuid, engine = %engine_id, "photo prepared");
+            state.db().mark_photo_uploaded(&uuid, &engine_id)
         }
-        Err(ApiError::Transient(msg)) => state.db().retry_photo_later(&uuid, &msg),
-        Err(ApiError::Permanent(msg)) => state.db().mark_photo_failed(&uuid, &msg),
+        Prepared::Later(msg) => state.db().retry_photo_later(&uuid, &msg),
+        Prepared::Failed(msg) => state.db().mark_photo_failed(&uuid, &msg),
     }
 }
 
@@ -139,13 +112,13 @@ async fn advance_jobs(state: &AppState) -> Result<()> {
     for job in due {
         match job.status.as_str() {
             "waiting_for_photos" => submit_when_ready(state, &job).await?,
-            _ => poll(state, &job).await?,
+            _ => check(state, &job).await?,
         }
     }
     Ok(())
 }
 
-/// Server photo ids per catalog UUID, or the reason the job cannot run (yet).
+/// Engine photo ids of the job's photos, or the reason the job cannot run (yet).
 enum PhotoReadiness {
     Ready(Vec<String>),
     Waiting,
@@ -201,24 +174,6 @@ fn unreachable(photo: &crate::db::PhotoRow) -> bool {
             .is_some_and(|e| e.starts_with(crate::preview::READ_ERROR_PREFIX))
 }
 
-/// Bridge request → server request: the fields the plugin sent (null ones left out, so the
-/// server's defaults apply), catalog UUIDs swapped for photo ids.
-fn server_body(job: &JobRow, photo_ids: Vec<String>) -> Value {
-    let mut body = job.request.as_object().cloned().unwrap_or_default();
-    body.remove("lr_catalog_uuids");
-    body.retain(|_, v| !v.is_null());
-    let schema = if job.kind == "cull" {
-        "cull-request-v1"
-    } else if job.kind == "train" {
-        "train-request-v1"
-    } else {
-        "edit-request-v1"
-    };
-    body.insert("schema_version".into(), json!(schema));
-    body.insert("photo_ids".into(), json!(photo_ids));
-    Value::Object(body)
-}
-
 async fn submit_when_ready(state: &AppState, job: &JobRow) -> Result<()> {
     let photo_ids = match photo_readiness(state, job)? {
         PhotoReadiness::Ready(ids) => ids,
@@ -231,129 +186,54 @@ async fn submit_when_ready(state: &AppState, job: &JobRow) -> Result<()> {
             return Ok(());
         }
     };
-    let body = server_body(job, photo_ids);
-    match state
-        .api
-        .create_job(&job.kind, &body, &job.idempotency_key)
-        .await
-    {
-        Ok(accepted) => {
-            tracing::info!(job = %job.job_id, remote = %accepted.job_id, "job submitted");
-            let db = state.db();
-            db.update_job(&job.job_id, "queued", Some(&accepted.job_id), POLL_SECS)?;
-            // Train: the server's new profile. Edit: the profile from the request.
-            let profile = accepted
-                .profile_id
-                .or_else(|| job.request["profile_id"].as_str().map(str::to_owned));
-            if let Some(profile) = profile {
-                db.set_job_profile(&job.job_id, &profile)?;
-            }
-        }
-        Err(ApiError::Transient(msg)) => state.db().retry_job_later(&job.job_id, &msg)?,
-        Err(ApiError::Permanent(msg)) => state.db().fail_job(&job.job_id, &msg)?,
-    }
-    Ok(())
+    let step = state.engine.submit(job, photo_ids).await;
+    record(state, job, step)
 }
 
-async fn poll(state: &AppState, job: &JobRow) -> Result<()> {
-    let Some(remote) = job.remote_job_id.as_deref() else {
+async fn check(state: &AppState, job: &JobRow) -> Result<()> {
+    let Some(engine_job) = job.remote_job_id.as_deref() else {
         state
             .db()
-            .fail_job(&job.job_id, "queued without server job id")?;
+            .fail_job(&job.job_id, "queued without engine job id")?;
         return Ok(());
     };
-    let snapshot = match state.api.get_job(remote).await {
-        Ok(s) => s,
-        Err(ApiError::Transient(msg)) => return state.db().retry_job_later(&job.job_id, &msg),
-        Err(ApiError::Permanent(msg)) => return state.db().fail_job(&job.job_id, &msg),
-    };
-    match snapshot.status.as_str() {
-        "completed" if job.kind == "edit" => match state.api.get_results(remote).await {
-            Ok(results) => {
-                let mapped = map_results(state, job, results)?;
-                state.db().complete_job(&job.job_id, Some(&mapped))?;
-            }
-            Err(ApiError::Transient(msg)) => state.db().retry_job_later(&job.job_id, &msg)?,
-            Err(ApiError::Permanent(msg)) => state.db().fail_job(&job.job_id, &msg)?,
-        },
-        "completed" if job.kind == "cull" => match state.api.get_cull_results(remote).await {
-            Ok(results) => {
-                let mapped = map_cull_results(state, job, results)?;
-                state.db().complete_job(&job.job_id, Some(&mapped))?;
-            }
-            Err(ApiError::Transient(msg)) => state.db().retry_job_later(&job.job_id, &msg)?,
-            Err(ApiError::Permanent(msg)) => state.db().fail_job(&job.job_id, &msg)?,
-        },
-        "completed" => state.db().complete_job(&job.job_id, None)?,
-        "failed" => {
-            let reason = snapshot
-                .failure_reason
-                .as_deref()
-                .unwrap_or("no reason given");
-            state.db().fail_job_with_code(
-                &job.job_id,
-                &format!("server job failed: {reason}"),
-                snapshot.failure_code.as_deref(),
-            )?
-        }
-        other => state.db().update_job(&job.job_id, other, None, POLL_SECS)?,
-    }
-    Ok(())
+    let uuid_by_photo = uuid_by_engine_photo(state, job)?;
+    let step = state.engine.check(job, engine_job, &uuid_by_photo).await;
+    record(state, job, step)
 }
 
-/// Server photo ids → catalog UUIDs of this job's photos.
-fn remote_to_uuid(state: &AppState, job: &JobRow) -> Result<HashMap<String, String>> {
+/// Store what the engine reported.
+fn record(state: &AppState, job: &JobRow, step: Step) -> Result<()> {
     let db = state.db();
-    let mut by_remote = HashMap::new();
+    match step {
+        Step::Submitted {
+            engine_job_id,
+            profile_id,
+        } => {
+            tracing::info!(job = %job.job_id, engine = %engine_job_id, "job submitted");
+            db.update_job(&job.job_id, "queued", Some(&engine_job_id), POLL_SECS)?;
+            if let Some(profile) = profile_id {
+                db.set_job_profile(&job.job_id, &profile)?;
+            }
+            Ok(())
+        }
+        Step::Running(status) => db.update_job(&job.job_id, &status, None, POLL_SECS),
+        Step::Completed(results) => db.complete_job(&job.job_id, results.as_ref()),
+        Step::Failed { reason, code } => {
+            db.fail_job_with_code(&job.job_id, &reason, code.as_deref())
+        }
+        Step::Later(msg) => db.retry_job_later(&job.job_id, &msg),
+    }
+}
+
+/// Engine photo ids → catalog UUIDs of this job's photos.
+fn uuid_by_engine_photo(state: &AppState, job: &JobRow) -> Result<HashMap<String, String>> {
+    let db = state.db();
+    let mut by_engine = HashMap::new();
     for uuid in &job.lr_catalog_uuids {
-        if let Some(remote) = db.photo(uuid)?.and_then(|p| p.remote_photo_id) {
-            by_remote.insert(remote, uuid.clone());
+        if let Some(engine_id) = db.photo(uuid)?.and_then(|p| p.remote_photo_id) {
+            by_engine.insert(engine_id, uuid.clone());
         }
     }
-    Ok(by_remote)
-}
-
-/// Culling decisions with catalog UUIDs instead of server photo ids.
-fn map_cull_results(state: &AppState, job: &JobRow, results: Vec<Value>) -> Result<Value> {
-    let by_remote = remote_to_uuid(state, job)?;
-    let mapped: Vec<Value> = results
-        .into_iter()
-        .filter_map(|r| {
-            let uuid = by_remote.get(r["photo_id"].as_str()?)?;
-            Some(json!({
-                "lr_catalog_uuid": uuid,
-                "bucket": r["bucket"],
-                "score": r["score"],
-                "reason": r["reason"],
-                "method": r["method"],
-            }))
-        })
-        .collect();
-    Ok(Value::Array(mapped))
-}
-
-fn map_results(
-    state: &AppState,
-    job: &JobRow,
-    results: Vec<crate::api_client::EditResult>,
-) -> Result<Value> {
-    let by_remote = remote_to_uuid(state, job)?;
-    let mapped: Vec<Value> = results
-        .into_iter()
-        .filter_map(|r| {
-            let uuid = by_remote.get(&r.photo_id)?;
-            let mut out = json!({ "lr_catalog_uuid": uuid, "lr_settings": r.lr_settings });
-            if let Some(retouch) = r
-                .retouch
-                .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
-            {
-                out["retouch"] = retouch;
-            }
-            if r.kept_crop == Some(true) {
-                out["kept_crop"] = json!(true);
-            }
-            Some(out)
-        })
-        .collect();
-    Ok(Value::Array(mapped))
+    Ok(by_engine)
 }

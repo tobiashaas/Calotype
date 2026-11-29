@@ -69,8 +69,13 @@ Each phase ends with something that works. Phases 0–3 make the first release.
   the white-balance measurement), store inputs and the Python results — feature vectors,
   predictions, `compose` output, benchmark scores — as fixtures the Rust port is checked
   against.
-- Seams in the Bridge designed before code (`codebase-design`): local store, model store,
-  ONNX runner, the window's API, the plugin command channel.
+- Seams in the Bridge ([ADR 013](../adr/013-engine-and-workspace-seams.md)): `Engine`
+  (`RemoteEngine` = today's server path, `LocalEngine` = Rust) and `Workspace`
+  (`LightroomWorkspace`, `FolderWorkspace`); behind them `edit` (no I/O), `Models`, `Store`.
+  First step: `Engine` with `RemoteEngine` only — a refactor without behaviour change.
+- Wireframes: Paper file "Calotype", page "Wireframes · App v1" (2026-11-29): app header with
+  Shoots / Profiles / Looks / Settings, inside a Shoot a header with ← and the switch
+  Photos / Cull / Edit / Restore, no sidebar.
 
 ### Phase 1 — The local core in Rust (Edit)
 

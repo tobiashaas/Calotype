@@ -209,6 +209,10 @@ _Avoid_: hung job, zombie
 Working on plain RAW + XMP folders without Lightroom.
 _Avoid_: standalone, CLI mode
 
+**Workspace**:
+Where a photographer's Shoots live: a Lightroom catalog or plain folders.
+_Avoid_: source, backend, library
+
 **Preview**:
 The unedited image of a Photo the server learns and predicts from (the RAW's embedded JPEG or the original JPEG / TIFF), stored once per Photo.
 _Avoid_: thumbnail, render, export

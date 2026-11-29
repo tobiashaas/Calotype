@@ -283,6 +283,7 @@ parts of it.
 ---
 
 ### Backlog / Nice-to-have
+- [ ] **Idea: own compute node in the photographer's network** (2026-11-29, not planned): the app running headless on another machine of the photographer (office workstation, gaming PC), paired by code over the local network or a VPN like Tailscale; the window sends heavy jobs there — mainly Restore, maybe training. Photos stay in the photographer's own infrastructure (ADR 008 holds). Whether it is needed depends on the whole-photo Restore measurement (plan phase 5). Spin-off thought: a paid hosted rendering service — would break ADR 008's "photos never leave the machine" and bring hosting and GDPR duties, so only as an explicit opt-in product, if ever
 - [x] **API tests across a real seam** (2026-11-24): routes get their data through `Depends(get_store)` (`calotype_persistence.stores`); tests override it with `MemoryStore` (real ORM records) instead of patching ~15 repository methods by import path; store contract suite runs against memory and — with `CALOTYPE_TEST_DATABASE_URL` — Postgres
 - [x] CI Postgres service (2026-11-24, worker-tests job; locally 56 / 56 against a throwaway `calotype_test` database) (`services: postgres` with pgvector + `alembic upgrade head`) and `CALOTYPE_TEST_DATABASE_URL` set, so the Postgres half of `libs/persistence/tests/test_store_contract.py` runs in CI
 - [x] Workers on the `Store` interface (2026-11-24, ADR 007): handler tests use `MemoryStore` + `MemoryBlobStore`, no monkeypatching

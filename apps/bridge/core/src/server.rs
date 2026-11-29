@@ -307,7 +307,7 @@ async fn job_state(State(state): State<Shared>, Path(job_id): Path<String>) -> R
 }
 
 async fn profiles(State(state): State<Shared>) -> Response {
-    match state.api.list_profiles().await {
+    match state.engine.profiles().await {
         Ok(v) => Json(v).into_response(),
         Err(e) => error(StatusCode::BAD_GATEWAY, format!("server API: {e}")),
     }
@@ -366,7 +366,7 @@ async fn update_profile(
     if let Err(resp) = checked_profile_id(&profile_id) {
         return resp;
     }
-    forwarded(state.api.update_profile(&profile_id, &body).await)
+    forwarded(state.engine.update_profile(&profile_id, &body).await)
 }
 
 /// Soft-delete a profile on the server (hidden from list and apply; nothing removed).
@@ -374,7 +374,7 @@ async fn delete_profile(State(state): State<Shared>, Path(profile_id): Path<Stri
     if let Err(resp) = checked_profile_id(&profile_id) {
         return resp;
     }
-    forwarded(state.api.delete_profile(&profile_id).await)
+    forwarded(state.engine.delete_profile(&profile_id).await)
 }
 
 // ---- automation (opt-in end-to-end test channel, see automation.rs) -------------
