@@ -440,11 +440,10 @@ end)
 
 test("plugin channel: folders of the catalog as Shoots, depth-first with photo counts", function()
   local Commands = require "AutomationCommands"
-  local function folder(id, name, path, n, children)
+  local function folder(_, name, path, n, children)
     local photos = {}
     for i = 1, n do photos[i] = fakePhoto(name .. i, "RAW") end
     return {
-      localIdentifier = id,
       getName = function() return name end,
       getPath = function() return path end,
       getPhotos = function(_, recursive) assert(recursive == false, "own photos only"); return photos end,

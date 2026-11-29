@@ -11,6 +11,7 @@
   let folders = $state<Folder[] | null>(null);
   let catalog = $state("");
   let loading = $state(false);
+  let tried = false; // load once by itself; after that only on "Neu laden"
   let error = $state<string | null>(null);
 
   const shoots = $derived((folders ?? []).filter((f) => f.photos > 0));
@@ -22,6 +23,7 @@
   }
 
   async function load() {
+    tried = true;
     loading = true;
     try {
       const r = await api.folders();
@@ -35,9 +37,9 @@
     }
   }
 
-  // Read once Lightroom is there (and again when it comes back).
+  // Read once Lightroom is there.
   $effect(() => {
-    if (lightroom && folders === null && !loading) load();
+    if (lightroom && !tried) load();
   });
 </script>
 
@@ -66,7 +68,7 @@
   {:else}
     <p class="catalog">{t.shoots.catalog}: {catalog}</p>
     <ul>
-      {#each shoots as f (f.id)}
+      {#each shoots as f (f.path)}
         <li>
           <span class="icon"><HugeiconsIcon icon={Folder01Icon} size={20} /></span>
           <div class="text">

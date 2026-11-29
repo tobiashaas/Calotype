@@ -484,9 +484,11 @@ end
 --- photos, not its subfolders'), depth-first like Lightroom's Folders panel.
 function Commands.folders(catalog)
   local out = {}
+  -- Numbered here: Lightroom's folder objects carry no id the SDK exposes (localIdentifier
+  -- came back nil in Lightroom 15). Stable for one answer, not across calls — use the path.
   local function walk(folder, parent, depth)
-    local id = folder.localIdentifier
-    out[#out + 1] = Json.object({
+    local id = #out + 1
+    out[id] = Json.object({
       id = id, parent = parent, depth = depth, name = folder:getName(), path = folder:getPath(),
       photos = #folder:getPhotos(false),
     })

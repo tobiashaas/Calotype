@@ -35,6 +35,7 @@ export interface Profile {
 
 /** A folder of the open catalog (plugin command `folders`). */
 export interface Folder {
+  /** Numbered per answer (1 …); the path is the folder's stable key. */
   id: number;
   parent: number | null;
   depth: number;
