@@ -39,6 +39,15 @@ local app (ADR 008) it has to run on the photographer's machine. Three ways were
 6. Culling's expression features are decided by measurement when Culling is ported: rebuild
    MediaPipe's pipeline on ONNX, use another model, or do without.
 
+## Update 2026-11-29: gradient boosting rebuilt, not replaced
+
+Instead of a different crate (`perpetual`), scikit-learn's `HistGradientBoostingRegressor` is
+rebuilt in `calotype-edit` (`gbdt.rs`, from the scikit-learn 1.9 sources): on the parity
+fixture its predictions equal Python's to 2·10⁻¹⁶. Profiles therefore predict the same in Rust
+and Python below 10,000 training photos; above, scikit-learn's early stopping on a random
+validation split is not rebuilt and the two are compared by quality. Training speed on large
+sets is still to be measured and tuned.
+
 ## Consequences / trade-offs
 
 - Positive: small installer, instant start, no antivirus trouble, plain signing on macOS;
