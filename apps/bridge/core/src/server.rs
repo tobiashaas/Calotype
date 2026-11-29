@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::extract::{Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
@@ -15,6 +15,7 @@ use axum::{Json, Router};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::AppState;
 
@@ -32,6 +33,7 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/jobs/edit", post(queue_edit))
         .route("/v1/jobs/cull", post(queue_cull))
         .route("/v1/jobs/{job_id}", get(job_state))
+        .route("/v1/status", get(status))
         .route("/v1/profiles", get(profiles))
         .route(
             "/v1/profiles/{profile_id}",
@@ -50,6 +52,33 @@ pub fn router(state: Shared) -> Router {
         .route("/health", get(health))
         .merge(v1)
         .with_state(state)
+        .layer(window_cors())
+}
+
+/// The window (Tauri's webview, or Vite while developing it) calls this API from its own
+/// origin; only those origins may. The token still guards every `/v1` route.
+fn window_cors() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::list(
+            WINDOW_ORIGINS.iter().map(|o| HeaderValue::from_static(o)),
+        ))
+        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+        .allow_headers([header::CONTENT_TYPE, HeaderName::from_static(TOKEN_HEADER)])
+}
+
+/// Tauri's webview origin per platform, and Vite's dev server.
+pub const WINDOW_ORIGINS: [&str; 4] = [
+    "http://tauri.localhost",
+    "https://tauri.localhost",
+    "tauri://localhost",
+    "http://localhost:5173",
+];
+
+async fn status(State(state): State<Shared>) -> Response {
+    match state.status().await {
+        Ok(s) => Json(s).into_response(),
+        Err(e) => internal(e),
+    }
 }
 
 fn error(status: StatusCode, msg: impl Into<String>) -> Response {

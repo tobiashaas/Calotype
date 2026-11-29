@@ -2,13 +2,29 @@
   "name": "calotype-bridge",
   "private": true,
   "version": "0.1.1",
-  "description": "Calotype Bridge — Tauri CLI wrapper",
+  "description": "Calotype Bridge — desktop window (Tauri + Svelte, ADR 011)",
+  "type": "module",
   "scripts": {
     "tauri": "tauri",
     "dev": "tauri dev",
-    "build": "tauri build"
+    "build": "tauri build",
+    "ui:dev": "vite --config ui/vite.config.ts",
+    "ui:build": "vite build --config ui/vite.config.ts",
+    "ui:check": "svelte-check --tsconfig ui/tsconfig.json --fail-on-warnings"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2"
+    "@sveltejs/vite-plugin-svelte": "^5.1.1",
+    "@tauri-apps/cli": "^2",
+    "@tsconfig/svelte": "^5.0.9",
+    "@types/node": "^22.20.7",
+    "svelte": "^5.59.2",
+    "svelte-check": "^4.7.8",
+    "typescript": "^5.9.3",
+    "vite": "^6.4.6"
+  },
+  "dependencies": {
+    "@hugeicons/core-free-icons": "^4.4.0",
+    "@hugeicons/svelte": "^1.1.5",
+    "@tauri-apps/api": "^2.13.0"
   }
 }

@@ -134,10 +134,42 @@ paths:
               schema: { $ref: "#/components/schemas/JobState" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { description: Unknown job }
+  /v1/status:
+    get:
+      operationId: bridgeStatus
+      summary: The Bridge's state for the window — engine, queue counts, data folder
+      description: >-
+        Called by the window (ADR 011) from its own origin; CORS allows only the window's
+        origins (Tauri's webview, Vite's dev server). The token is required as everywhere.
+      security: [{ token: [] }]
+      responses:
+        "200":
+          description: Status snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version, port, engine, api_base_url, api_reachable, data_dir, photos, jobs]
+                properties:
+                  version: { type: string }
+                  port: { type: integer }
+                  engine: { type: string, enum: [local, remote] }
+                  api_base_url: { type: string }
+                  api_reachable: { type: boolean, description: "remote: the server answers; local: always true" }
+                  data_dir: { type: string }
+                  photos:
+                    type: array
+                    description: "[state, count] pairs of the photo queue"
+                    items: { type: array, minItems: 2, maxItems: 2, items: {} }
+                  jobs:
+                    type: array
+                    description: "[state, count] pairs of the job queue"
+                    items: { type: array, minItems: 2, maxItems: 2, items: {} }
+        "401": { $ref: "#/components/responses/Unauthorized" }
   /v1/profiles:
     get:
       operationId: listProfilesViaBridge
-      summary: Profiles from the server API (live, not cached)
+      summary: Profiles from the engine (server API or local engine, live)
       security: [{ token: [] }]
       responses:
         "200":

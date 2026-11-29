@@ -52,6 +52,8 @@ pub struct StatusSnapshot {
     pub port: u16,
     pub api_base_url: String,
     pub api_reachable: bool,
+    /// What runs the jobs: `local` or `remote`.
+    pub engine: &'static str,
     pub data_dir: String,
     pub photos: Vec<(String, i64)>,
     pub jobs: Vec<(String, i64)>,
@@ -123,6 +125,7 @@ impl AppState {
             port: cfg.port,
             api_base_url: cfg.api_base_url,
             api_reachable: self.engine.reachable().await,
+            engine: self.engine.kind(),
             data_dir: self.data_dir.display().to_string(),
             photos,
             jobs,
