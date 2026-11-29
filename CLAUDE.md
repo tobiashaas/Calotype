@@ -70,6 +70,7 @@ tools/
   eval/                # offline benchmarks (hold-out, model lab, culling vs. real decisions, straighten)
   lr_e2e/              # end-to-end tests in a real Lightroom through the opt-in automation channel
   presets/             # preset generator
+  restore/             # prototype of the pixel step (sharpen, denoise, upscale 2x): training, ONNX export, reference runner — not wired into the product, own environment (see its README)
 docs/
   adr/                 # Architecture Decision Records
   plan/                # mvp.md — phased plan
