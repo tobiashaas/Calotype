@@ -129,6 +129,23 @@ impl Engine {
         }
     }
 
+    /// Per photo (catalog UUID, current settings, format) its state — `open`, `applied`,
+    /// `corrected` — or `None` when the engine cannot tell (the server keeps no such view).
+    pub fn photo_states(
+        &self,
+        photos: &[(String, Value, calotype_edit::sliders::FormatType)],
+    ) -> Option<anyhow::Result<Vec<&'static str>>> {
+        match self {
+            Engine::Remote(_) => None,
+            Engine::Local(e) => Some(
+                photos
+                    .iter()
+                    .map(|(uuid, settings, format)| e.photo_state(uuid, settings, *format))
+                    .collect(),
+            ),
+        }
+    }
+
     pub async fn profiles(&self) -> Result<Value, ApiError> {
         match self {
             Engine::Remote(e) => e.api.list_profiles().await,

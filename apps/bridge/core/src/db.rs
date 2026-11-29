@@ -496,8 +496,15 @@ impl Db {
             "photos" => "photos",
             _ => "jobs",
         };
+        // A photo waiting because its file cannot be read (drive unplugged, NAS offline) is
+        // `unreachable`, not being prepared.
+        let state = if table == "photos" {
+            "CASE WHEN status = 'pending' AND last_error LIKE 'cannot read %'              THEN 'unreachable' ELSE status END"
+        } else {
+            "status"
+        };
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT status, COUNT(*) FROM {table} GROUP BY status ORDER BY 1"
+            "SELECT {state} AS s, COUNT(*) FROM {table} GROUP BY s ORDER BY 1"
         ))?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -508,6 +515,29 @@ impl Db {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn photos_on_an_unplugged_drive_count_as_unreachable() {
+        let db = Db::open_in_memory().unwrap();
+        for uuid in ["a", "b", "c"] {
+            db.upsert_photo(
+                uuid,
+                "E:/x.cr3",
+                &json!({}),
+                &json!({}),
+                &json!({}),
+                &json!({}),
+            )
+            .unwrap();
+        }
+        db.retry_photo_later("a", "cannot read E:/x.cr3: path not found")
+            .unwrap();
+        db.retry_photo_later("b", "engine busy").unwrap();
+        assert_eq!(
+            db.counts("photos").unwrap(),
+            vec![("pending".to_owned(), 2), ("unreachable".to_owned(), 1)]
+        );
+    }
 
     #[test]
     fn upsert_resends_uploaded_photo_only_when_something_changed() {

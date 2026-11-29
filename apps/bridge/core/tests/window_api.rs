@@ -166,3 +166,65 @@ async fn the_window_reaches_lightroom_through_the_plugin_channel() {
         (Some("done"), Some(true))
     );
 }
+
+#[tokio::test]
+async fn a_shoot_s_photos_are_open_applied_or_corrected() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = LocalEngine::in_memory(Arc::new(NoFaces)).unwrap();
+    let applied =
+        serde_json::json!({ "Exposure2012": 0.35, "Contrast2012": -20, "WhiteBalance": "As Shot" });
+    for uuid in ["kept", "moved"] {
+        local
+            .store()
+            .add_result("job-1", uuid, Some("profile-1"), &applied)
+            .unwrap();
+    }
+    let config = BridgeConfig {
+        port: 0,
+        token: TOKEN.into(),
+        api_base_url: "http://127.0.0.1:9".into(),
+        automation: false,
+        install_presets: false,
+        engine: "local".into(),
+    };
+    let st = Arc::new(AppState::with_engine(
+        dir.path().to_path_buf(),
+        config,
+        Db::open_in_memory().unwrap(),
+        Engine::Local(local),
+    ));
+    let body = serde_json::json!({ "photos": [
+        { "uuid": "new", "format_type": "raw", "settings": { "Exposure2012": 0 } },
+        { "uuid": "kept", "format_type": "raw",
+          "settings": { "Exposure2012": 0.35, "Contrast2012": -20, "WhiteBalance": "As Shot" } },
+        { "uuid": "moved", "format_type": "raw",
+          "settings": { "Exposure2012": 0.8, "Contrast2012": -20, "WhiteBalance": "As Shot" } },
+    ]});
+    let (code, r) = send(&st, "POST", "/v1/photos/states", Some(body)).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(r["states"]["new"], "open");
+    assert_eq!(r["states"]["kept"], "applied");
+    assert_eq!(r["states"]["moved"], "corrected");
+}
+
+#[tokio::test]
+async fn a_batch_of_thumbnails_fits_through_the_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(dir.path());
+    send(&st, "GET", "/v1/plugin/next", None).await;
+    let cmd = serde_json::json!({ "command": "thumbnails", "args": { "uuids": ["a"] } });
+    let (_, sent) = send(&st, "POST", "/v1/plugin/commands", Some(cmd)).await;
+    let id = sent["id"].as_u64().unwrap();
+    send(&st, "GET", "/v1/plugin/next", None).await;
+    // 24 previews of ~100 KB as base64: well over axum's 2 MB default.
+    let big = "A".repeat(3_500_000);
+    let result = serde_json::json!({ "ok": true, "result": { "thumbnails": { "a": big } } });
+    let (code, _) = send(
+        &st,
+        "POST",
+        &format!("/v1/plugin/commands/{id}/result"),
+        Some(result),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+}

@@ -22,6 +22,8 @@ use crate::db::now;
 pub const PLUGIN_COMMANDS: &[&str] = &[
     "ping",
     "folders",
+    "folder_photos",
+    "thumbnails",
     "select",
     "apply",
     "train",
@@ -152,6 +154,43 @@ impl AutomationQueue {
     }
 }
 
+/// Longest side of a thumbnail the window gets; Lightroom answers `requestJpegThumbnail` with
+/// far larger previews (~290 KB each, measured), which a grid of thousands cannot hold.
+pub const THUMBNAIL_SIDE: u32 = 400;
+
+/// A `thumbnails` result with every preview scaled down to [`THUMBNAIL_SIDE`] and re-encoded
+/// (~10x smaller). A preview that cannot be decoded is left as it came.
+pub fn shrink_thumbnails(mut result: Value) -> Value {
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+    let Some(map) = result.get_mut("thumbnails").and_then(Value::as_object_mut) else {
+        return result;
+    };
+    for value in map.values_mut() {
+        let Some(smaller) = value
+            .as_str()
+            .and_then(|b64| STANDARD.decode(b64).ok())
+            .and_then(|jpeg| image::load_from_memory(&jpeg).ok())
+            .and_then(|img| {
+                let img = if img.width().max(img.height()) > THUMBNAIL_SIDE {
+                    img.thumbnail(THUMBNAIL_SIDE, THUMBNAIL_SIDE)
+                } else {
+                    img
+                };
+                let mut out = Vec::new();
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82)
+                    .encode_image(&img.to_rgb8())
+                    .ok()?;
+                Some(STANDARD.encode(out))
+            })
+        else {
+            continue;
+        };
+        *value = Value::String(smaller);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +211,53 @@ mod tests {
         assert!(q.next().is_none());
         assert_eq!(q.plugin_idle_secs(), Some(0));
         assert!(q.plugin_connected());
+    }
+
+    /// The plugin's `Commands.PLUGIN` must list exactly the Bridge's window commands, else the
+    /// Bridge refuses what the plugin could run (found when `folder_photos` was added to one).
+    #[test]
+    fn window_commands_match_the_plugin() {
+        let lua = include_str!("../../../lr-plugin/Calotype.lrplugin/AutomationCommands.lua");
+        let start = lua
+            .find("Commands.PLUGIN = {")
+            .expect("Commands.PLUGIN in the plugin");
+        let block = &lua[start..start + lua[start..].find('}').unwrap()];
+        let mut plugin: Vec<&str> = block
+            .split(['{', ',', '\n'])
+            .filter_map(|part| part.trim().strip_suffix("= true"))
+            .map(str::trim)
+            .collect();
+        let mut bridge = PLUGIN_COMMANDS.to_vec();
+        plugin.sort_unstable();
+        bridge.sort_unstable();
+        assert_eq!(plugin, bridge);
+    }
+
+    #[test]
+    fn thumbnails_are_scaled_down() {
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine as _;
+        let img = image::RgbImage::from_fn(1600, 1067, |x, y| {
+            image::Rgb([(x % 251) as u8, (y % 241) as u8, 90])
+        });
+        let mut jpeg = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut jpeg),
+            image::ImageFormat::Jpeg,
+        )
+        .unwrap();
+        let result = json!({ "thumbnails": { "a": STANDARD.encode(&jpeg), "b": "not base64 !" } });
+        let small = shrink_thumbnails(result);
+        let out = STANDARD
+            .decode(small["thumbnails"]["a"].as_str().unwrap())
+            .unwrap();
+        let back = image::load_from_memory(&out).unwrap();
+        assert_eq!((back.width(), back.height()), (400, 267));
+        assert!(out.len() < jpeg.len() / 4);
+        assert_eq!(
+            small["thumbnails"]["b"], "not base64 !",
+            "undecodable left as it was"
+        );
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -20,6 +20,8 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use crate::AppState;
 
 pub const TOKEN_HEADER: &str = "x-calotype-token";
+/// Largest result the plugin may post (a batch of thumbnails, a Shoot's photos).
+pub const PLUGIN_RESULT_LIMIT: usize = 64 * 1024 * 1024;
 /// Header names before the rename (ADR 006), still accepted.
 pub const OLD_TOKEN_HEADERS: [&str; 2] = ["x-tarsier-token", "x-lrff-token"];
 
@@ -28,6 +30,7 @@ type Shared = Arc<AppState>;
 pub fn router(state: Shared) -> Router {
     let v1 = Router::new()
         .route("/v1/photos", post(register_photo))
+        .route("/v1/photos/states", post(photo_states))
         .route("/v1/photos/{uuid}", get(photo_state))
         .route("/v1/jobs/train", post(queue_train))
         .route("/v1/jobs/edit", post(queue_edit))
@@ -50,7 +53,11 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/plugin/next", get(plugin_next))
         .route("/v1/plugin/commands", post(plugin_enqueue))
         .route("/v1/plugin/commands/{id}", get(plugin_get))
-        .route("/v1/plugin/commands/{id}/result", post(plugin_result))
+        .route(
+            "/v1/plugin/commands/{id}/result",
+            // Thumbnails come back as base64 JPEGs: far beyond axum's 2 MB default.
+            post(plugin_result).layer(DefaultBodyLimit::max(PLUGIN_RESULT_LIMIT)),
+        )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .route("/health", get(health))
@@ -346,6 +353,50 @@ async fn profiles(State(state): State<Shared>) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+struct StatesReq {
+    photos: Vec<StatePhoto>,
+}
+
+#[derive(Deserialize)]
+struct StatePhoto {
+    uuid: String,
+    format_type: calotype_edit::sliders::FormatType,
+    #[serde(default)]
+    settings: Value,
+}
+
+/// The window's Shoot: per photo `open`, `applied` or `corrected`, from the photo's current
+/// settings (read by the plugin) against Calotype's results. `unknown` on the server engine.
+async fn photo_states(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let req: StatesReq = match parse(body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    if req.photos.len() > 20_000 {
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "at most 20,000 photos per call",
+        );
+    }
+    let photos: Vec<_> = req
+        .photos
+        .into_iter()
+        .map(|p| (p.uuid, p.settings, p.format_type))
+        .collect();
+    let states = match state.engine.photo_states(&photos) {
+        None => vec!["unknown"; photos.len()],
+        Some(Ok(states)) => states,
+        Some(Err(e)) => return internal(e),
+    };
+    let map: Map<String, Value> = photos
+        .iter()
+        .zip(states)
+        .map(|((uuid, _, _), s)| (uuid.clone(), json!(s)))
+        .collect();
+    Json(json!({ "states": map })).into_response()
+}
+
 /// A profile id goes into the server's URL: only a UUID's characters, nothing that could
 /// change the path.
 fn checked_profile_id(profile_id: &str) -> Result<(), Response> {
@@ -502,7 +553,19 @@ async fn plugin_result(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    match state.automation.finish(id, req.ok, req.result) {
+    // Lightroom's previews are far larger than the window shows: scaled down here, once.
+    let is_thumbnails = state
+        .automation
+        .get(id)
+        .is_some_and(|c| c.command == "thumbnails");
+    let result = if req.ok && is_thumbnails {
+        tokio::task::spawn_blocking(move || crate::automation::shrink_thumbnails(req.result))
+            .await
+            .unwrap_or(Value::Null)
+    } else {
+        req.result
+    };
+    match state.automation.finish(id, req.ok, result) {
         Some(cmd) => Json(cmd).into_response(),
         None => error(StatusCode::NOT_FOUND, "unknown command"),
     }

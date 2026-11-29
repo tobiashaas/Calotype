@@ -44,6 +44,31 @@ export interface Folder {
   photos: number;
 }
 
+export type PhotoState = "open" | "applied" | "corrected" | "unknown";
+
+/** A photo of a Shoot (plugin command `folder_photos`). */
+export interface ShootPhoto {
+  uuid: string;
+  name: string;
+  copy_name: string | null;
+  file_format: string;
+  format_type: "raw" | "jpeg_tiff" | null;
+  rating: number | null;
+  pick_status: number | null;
+  virtual_copy: boolean;
+  captured: number | null;
+  settings: Record<string, unknown>;
+}
+
+/** What Lightroom reported after applying (plugin command `apply`). */
+export interface ApplyResult {
+  ok: boolean;
+  title?: string;
+  text?: string;
+  applied?: number;
+  canceled?: boolean;
+}
+
 interface PluginCommand<T> {
   id: number;
   status: "pending" | "running" | "done";
@@ -102,6 +127,19 @@ async function plugin<T>(command: string, args: object = {}, timeoutMs = 60_000)
 
 export const api = {
   folders: () => plugin<{ catalog: string; folders: Folder[] }>("folders"),
+  folderPhotos: (path: string) =>
+    plugin<{ path: string; photos: ShootPhoto[] }>("folder_photos", { path }, 300_000),
+  thumbnails: (uuids: string[], size: number) =>
+    plugin<{ thumbnails: Record<string, string> }>("thumbnails", { uuids, size }, 120_000),
+  selectInLightroom: (uuids: string[]) => plugin<{ selected: number }>("select", { uuids }),
+  apply: (profileId: string, uuids: string[]) =>
+    plugin<ApplyResult>("apply", { profile: profileId, uuids }, 3_600_000),
+  photoStates: (photos: ShootPhoto[]) =>
+    call<{ states: Record<string, PhotoState> }>("POST", "/v1/photos/states", {
+      photos: photos
+        .filter((p) => p.format_type)
+        .map((p) => ({ uuid: p.uuid, format_type: p.format_type, settings: p.settings })),
+    }),
   status: () => call<Status>("GET", "/v1/status"),
   profiles: () => call<Profile[]>("GET", "/v1/profiles"),
   renameProfile: (id: string, name: string) =>
