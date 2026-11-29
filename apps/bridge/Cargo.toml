@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "edit", "src-tauri"]
+members = ["core", "edit", "models", "src-tauri"]
 
 [workspace.package]
 version = "0.1.1"
@@ -21,4 +21,7 @@ opt-level = 2
 
 # The edit pipeline trains models in tests: unoptimized it is ~50x slower.
 [profile.dev.package.calotype-edit]
+opt-level = 3
+
+[profile.dev.package.calotype-models]
 opt-level = 3
