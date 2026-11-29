@@ -126,7 +126,7 @@ jobs:
           PGPASSWORD=calotype psql -h 127.0.0.1 -U calotype -d calotype_test -c "CREATE EXTENSION IF NOT EXISTS vector"
           alembic upgrade head
       - name: Test
-        run: python -m pytest libs/worker-runtime/tests/ libs/io/tests/ services/workers/train_worker/tests/ services/workers/feature_worker/tests/ services/workers/inference_worker/tests/ services/workers/cull_worker/tests/ libs/persistence/tests/ libs/queue/tests/ libs/domain/tests/ -v
+        run: python -m pytest libs/worker-runtime/tests/ libs/io/tests/ services/workers/train_worker/tests/ services/workers/feature_worker/tests/ services/workers/inference_worker/tests/ services/workers/cull_worker/tests/ libs/persistence/tests/ libs/queue/tests/ libs/domain/tests/ tools/parity/ -v
 
   bridge-core:
     name: Bridge core (Rust)
