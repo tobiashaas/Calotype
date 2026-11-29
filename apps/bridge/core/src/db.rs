@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 /// Key in `lr_metadata` for Lightroom's assisted-culling scores (read from the catalog).
 pub const CULLING_KEY: &str = "lr_culling";
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -179,10 +179,52 @@ impl Db {
                 "ALTER TABLE photos ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}';",
             )?;
         }
+        if version < 6 {
+            conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
+        }
         if version < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         Ok(Self { conn })
+    }
+
+    // ---- engine -------------------------------------------------------------
+
+    /// Record which engine runs the jobs. Switching engines (ADR 013) prepares every photo
+    /// again — the other engine's photo ids mean nothing to this one — and fails the jobs that
+    /// were in the other engine's hands. A database without a record counts as the server's.
+    pub fn use_engine(&self, kind: &str) -> Result<()> {
+        let before: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'engine'", [], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let before = before.unwrap_or_else(|| "remote".to_owned());
+        if before != kind {
+            let t = now();
+            self.conn.execute(
+                "UPDATE photos SET status = 'pending', remote_photo_id = NULL, attempts = 0,
+                     next_attempt_at = 0, last_error = NULL, updated_at = ?1
+                 WHERE status = 'uploaded'",
+                [t],
+            )?;
+            self.conn.execute(
+                "UPDATE jobs SET status = 'failed', last_error = ?1, updated_at = ?2
+                 WHERE status IN ('queued', 'running')",
+                params![
+                    format!("the {before} engine was switched off before the job ended"),
+                    t
+                ],
+            )?;
+            tracing::info!("engine changed from {before} to {kind}: photos are prepared again");
+        }
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES ('engine', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = ?1",
+            [kind],
+        )?;
+        Ok(())
     }
 
     // ---- photos -------------------------------------------------------------
@@ -605,6 +647,35 @@ mod tests {
         );
         drop(db);
         Db::open(&path).unwrap(); // reopening an up-to-date DB is a no-op
+    }
+
+    #[test]
+    fn switching_engines_prepares_photos_again_and_fails_running_jobs() {
+        let db = Db::open_in_memory().unwrap();
+        let empty = json!({});
+        db.upsert_photo("p", "a.cr3", &empty, &empty, &empty, &empty)
+            .unwrap();
+        db.mark_photo_uploaded("p", "server-id").unwrap();
+        let job = db.insert_job("edit", &empty, &["p".into()]).unwrap();
+        db.update_job(&job.job_id, "queued", Some("server-job"), 0)
+            .unwrap();
+
+        db.use_engine("remote").unwrap(); // no record yet = the server's: nothing changes
+        assert_eq!(db.photo("p").unwrap().unwrap().status, "uploaded");
+
+        db.use_engine("local").unwrap();
+        let p = db.photo("p").unwrap().unwrap();
+        assert_eq!((p.status.as_str(), p.remote_photo_id), ("pending", None));
+        let j = db.job(&job.job_id).unwrap().unwrap();
+        assert_eq!(j.status, "failed");
+        assert!(j
+            .last_error
+            .unwrap()
+            .contains("remote engine was switched off"));
+
+        db.mark_photo_uploaded("p", "p").unwrap();
+        db.use_engine("local").unwrap(); // same engine again: nothing changes
+        assert_eq!(db.photo("p").unwrap().unwrap().status, "uploaded");
     }
 
     #[test]

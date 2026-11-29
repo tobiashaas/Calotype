@@ -60,6 +60,7 @@ pub enum Step {
 
 pub enum Engine {
     Remote(RemoteEngine),
+    Local(crate::local::LocalEngine),
 }
 
 impl Engine {
@@ -67,9 +68,28 @@ impl Engine {
         Engine::Remote(RemoteEngine::new(base_url))
     }
 
+    /// The engine `bridge.json` names: `local` (ADR 008) or the server (default).
+    pub fn from_config(
+        config: &crate::config::BridgeConfig,
+        data_dir: &std::path::Path,
+    ) -> anyhow::Result<Self> {
+        Ok(match config.engine.as_str() {
+            "local" => Engine::Local(crate::local::LocalEngine::open(data_dir)?),
+            _ => Engine::remote(&config.api_base_url),
+        })
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Engine::Remote(_) => "remote",
+            Engine::Local(_) => "local",
+        }
+    }
+
     pub async fn prepare(&self, input: PhotoInput) -> Prepared {
         match self {
             Engine::Remote(e) => e.prepare(input).await,
+            Engine::Local(e) => e.prepare(input).await,
         }
     }
 
@@ -77,6 +97,7 @@ impl Engine {
     pub async fn submit(&self, job: &JobRow, photo_ids: Vec<String>) -> Step {
         match self {
             Engine::Remote(e) => e.submit(job, photo_ids).await,
+            Engine::Local(e) => e.submit(job, photo_ids).await,
         }
     }
 
@@ -89,12 +110,14 @@ impl Engine {
     ) -> Step {
         match self {
             Engine::Remote(e) => e.check(job, engine_job_id, uuid_by_photo).await,
+            Engine::Local(e) => e.check(job, engine_job_id, uuid_by_photo).await,
         }
     }
 
     pub async fn reachable(&self) -> bool {
         match self {
             Engine::Remote(e) => e.api.health().await,
+            Engine::Local(_) => true,
         }
     }
 
@@ -102,12 +125,16 @@ impl Engine {
     pub fn set_address(&self, url: &str) {
         match self {
             Engine::Remote(e) => e.api.set_base_url(url),
+            Engine::Local(_) => {}
         }
     }
 
     pub async fn profiles(&self) -> Result<Value, ApiError> {
         match self {
             Engine::Remote(e) => e.api.list_profiles().await,
+            Engine::Local(e) => e
+                .profiles()
+                .map_err(|e| ApiError::Transient(format!("{e:#}"))),
         }
     }
 
@@ -118,13 +145,25 @@ impl Engine {
     ) -> Result<ServerAnswer, reqwest::Error> {
         match self {
             Engine::Remote(e) => e.api.update_profile(profile_id, body).await,
+            Engine::Local(e) => Ok(e
+                .update_profile(profile_id, body)
+                .unwrap_or_else(local_failure)),
         }
     }
 
     pub async fn delete_profile(&self, profile_id: &str) -> Result<ServerAnswer, reqwest::Error> {
         match self {
             Engine::Remote(e) => e.api.delete_profile(profile_id).await,
+            Engine::Local(e) => Ok(e.delete_profile(profile_id).unwrap_or_else(local_failure)),
         }
+    }
+}
+
+/// A store error of the local engine as the server's 500.
+fn local_failure(e: anyhow::Error) -> ServerAnswer {
+    ServerAnswer {
+        status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        body: json!({ "detail": format!("{e:#}") }),
     }
 }
 

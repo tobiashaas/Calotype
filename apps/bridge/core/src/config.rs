@@ -25,6 +25,15 @@ pub struct BridgeConfig {
     /// Install the project's looks and retouch presets for Lightroom / Camera Raw on start.
     #[serde(default = "default_true")]
     pub install_presets: bool,
+    /// What runs the jobs (ADR 008 / 013): `remote` — the server at `api_base_url` (default,
+    /// also for older files) — or `local`, the Bridge itself (no server, no Docker; culling
+    /// not yet).
+    #[serde(default = "default_engine")]
+    pub engine: String,
+}
+
+fn default_engine() -> String {
+    "remote".to_owned()
 }
 
 impl BridgeConfig {
@@ -35,6 +44,7 @@ impl BridgeConfig {
             api_base_url: DEFAULT_API_BASE_URL.to_string(),
             automation: false,
             install_presets: true,
+            engine: default_engine(),
         }
     }
 }

@@ -375,6 +375,8 @@ version = "0.1.1"
 dependencies = [
  "anyhow",
  "axum",
+ "calotype-edit",
+ "calotype-models",
  "clap",
  "dirs 5.0.1",
  "http-body-util",

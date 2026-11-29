@@ -13,6 +13,8 @@ pub mod db;
 pub mod engine;
 pub mod exif;
 pub mod folder;
+pub mod local;
+pub mod local_store;
 pub mod looks;
 pub mod outbox;
 pub mod presets;
@@ -36,7 +38,7 @@ pub const DB_FILE: &str = "bridge.sqlite3";
 
 pub struct AppState {
     pub data_dir: PathBuf,
-    /// Runs the jobs (ADR 013): today the server path.
+    /// Runs the jobs (ADR 013): the server path or the local engine (`bridge.json` `engine`).
     pub engine: engine::Engine,
     config: RwLock<BridgeConfig>,
     db: Mutex<Db>,
@@ -55,9 +57,24 @@ pub struct StatusSnapshot {
 }
 
 impl AppState {
+    /// State with the server path as engine.
     pub fn new(data_dir: PathBuf, config: BridgeConfig, db: Db) -> Self {
+        let engine = engine::Engine::remote(&config.api_base_url);
+        Self::with_engine(data_dir, config, db, engine)
+    }
+
+    /// State with the given engine. Photos prepared for another engine are prepared again.
+    pub fn with_engine(
+        data_dir: PathBuf,
+        config: BridgeConfig,
+        db: Db,
+        engine: engine::Engine,
+    ) -> Self {
+        if let Err(e) = db.use_engine(engine.kind()) {
+            tracing::warn!("could not record the engine: {e:#}");
+        }
         Self {
-            engine: engine::Engine::remote(&config.api_base_url),
+            engine,
             data_dir,
             config: RwLock::new(config),
             db: Mutex::new(db),
@@ -142,7 +159,17 @@ pub async fn start(data_dir: PathBuf) -> Result<Bridge> {
     }
     let db = Db::open(&data_dir.join(DB_FILE))?;
     let port = config.port;
-    start_with(Arc::new(AppState::new(data_dir, config, db)), port).await
+    let engine = engine::Engine::from_config(&config, &data_dir)?;
+    tracing::info!(
+        engine = engine.kind(),
+        "jobs run on the {} engine",
+        engine.kind()
+    );
+    start_with(
+        Arc::new(AppState::with_engine(data_dir, config, db, engine)),
+        port,
+    )
+    .await
 }
 
 /// Start with prepared state. `port = 0` picks a free port (tests).
