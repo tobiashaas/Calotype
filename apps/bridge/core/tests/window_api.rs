@@ -206,3 +206,25 @@ async fn a_shoot_s_photos_are_open_applied_or_corrected() {
     assert_eq!(r["states"]["kept"], "applied");
     assert_eq!(r["states"]["moved"], "corrected");
 }
+
+#[tokio::test]
+async fn a_batch_of_thumbnails_fits_through_the_channel() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(dir.path());
+    send(&st, "GET", "/v1/plugin/next", None).await;
+    let cmd = serde_json::json!({ "command": "thumbnails", "args": { "uuids": ["a"] } });
+    let (_, sent) = send(&st, "POST", "/v1/plugin/commands", Some(cmd)).await;
+    let id = sent["id"].as_u64().unwrap();
+    send(&st, "GET", "/v1/plugin/next", None).await;
+    // 24 previews of ~100 KB as base64: well over axum's 2 MB default.
+    let big = "A".repeat(3_500_000);
+    let result = serde_json::json!({ "ok": true, "result": { "thumbnails": { "a": big } } });
+    let (code, _) = send(
+        &st,
+        "POST",
+        &format!("/v1/plugin/commands/{id}/result"),
+        Some(result),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+}

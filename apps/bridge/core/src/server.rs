@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{header, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -20,6 +20,8 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use crate::AppState;
 
 pub const TOKEN_HEADER: &str = "x-calotype-token";
+/// Largest result the plugin may post (a batch of thumbnails, a Shoot's photos).
+pub const PLUGIN_RESULT_LIMIT: usize = 64 * 1024 * 1024;
 /// Header names before the rename (ADR 006), still accepted.
 pub const OLD_TOKEN_HEADERS: [&str; 2] = ["x-tarsier-token", "x-lrff-token"];
 
@@ -51,7 +53,11 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/plugin/next", get(plugin_next))
         .route("/v1/plugin/commands", post(plugin_enqueue))
         .route("/v1/plugin/commands/{id}", get(plugin_get))
-        .route("/v1/plugin/commands/{id}/result", post(plugin_result))
+        .route(
+            "/v1/plugin/commands/{id}/result",
+            // Thumbnails come back as base64 JPEGs: far beyond axum's 2 MB default.
+            post(plugin_result).layer(DefaultBodyLimit::max(PLUGIN_RESULT_LIMIT)),
+        )
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .route("/health", get(health))

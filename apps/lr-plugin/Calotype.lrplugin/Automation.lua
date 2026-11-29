@@ -57,7 +57,11 @@ LrTasks.startAsyncTask(function()
         Log.info("plugin channel: %s #%s", tostring(command.command), tostring(command.id))
         local ok, result = AutomationCommands.run(LrApplication.activeCatalog(), command, { tests = tests })
         local _, postErr = BridgeClient.pluginResult(command.id, ok, result)
-        if postErr then Log.warn("plugin channel: result not delivered: %s", postErr) end
+        if postErr then
+          -- Never leave the sender waiting: report the failure in a small result instead.
+          Log.warn("plugin channel: result not delivered: %s", postErr)
+          BridgeClient.pluginResult(command.id, false, { error = "result not delivered: " .. tostring(postErr) })
+        end
       else
         if failures == 0 then Log.warn("plugin channel: %s", tostring(err)) end
         failures = failures + 1

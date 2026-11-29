@@ -156,7 +156,8 @@ paths:
       operationId: sendPluginCommand
       summary: The window sends a command for Lightroom
       description: >-
-        Window commands: ping, folders, select, apply, train, look_presets. Test commands
+        Window commands: ping, folders, folder_photos, thumbnails, select, apply, train,
+        look_presets. Test commands
         (develop settings, probes …) only with `"automation": true` in bridge.json.
       security: [{ token: [] }]
       requestBody:

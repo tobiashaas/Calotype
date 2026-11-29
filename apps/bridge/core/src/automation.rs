@@ -22,6 +22,8 @@ use crate::db::now;
 pub const PLUGIN_COMMANDS: &[&str] = &[
     "ping",
     "folders",
+    "folder_photos",
+    "thumbnails",
     "select",
     "apply",
     "train",
@@ -172,6 +174,26 @@ mod tests {
         assert!(q.next().is_none());
         assert_eq!(q.plugin_idle_secs(), Some(0));
         assert!(q.plugin_connected());
+    }
+
+    /// The plugin's `Commands.PLUGIN` must list exactly the Bridge's window commands, else the
+    /// Bridge refuses what the plugin could run (found when `folder_photos` was added to one).
+    #[test]
+    fn window_commands_match_the_plugin() {
+        let lua = include_str!("../../../lr-plugin/Calotype.lrplugin/AutomationCommands.lua");
+        let start = lua
+            .find("Commands.PLUGIN = {")
+            .expect("Commands.PLUGIN in the plugin");
+        let block = &lua[start..start + lua[start..].find('}').unwrap()];
+        let mut plugin: Vec<&str> = block
+            .split(['{', ',', '\n'])
+            .filter_map(|part| part.trim().strip_suffix("= true"))
+            .map(str::trim)
+            .collect();
+        let mut bridge = PLUGIN_COMMANDS.to_vec();
+        plugin.sort_unstable();
+        bridge.sort_unstable();
+        assert_eq!(plugin, bridge);
     }
 
     #[test]
