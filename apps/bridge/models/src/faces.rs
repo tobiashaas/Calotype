@@ -39,14 +39,15 @@ fn err(e: impl std::fmt::Display) -> FaceError {
     FaceError(e.to_string())
 }
 
-/// A candidate face in detector pixels.
+/// A face (x, y, width, height, score); in detector pixels while decoding, in pixels of the
+/// picture once returned.
 #[derive(Debug, Clone, Copy)]
-struct Candidate {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    score: f32,
+pub struct Candidate {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub score: f32,
 }
 
 /// OpenCV's integer rectangle of a candidate (`Rect2i(int(x), …)`, truncation toward zero).
@@ -95,8 +96,8 @@ impl YuNet {
         })
     }
 
-    /// Faces (x, y, w, h, score) in pixels of `rgb`.
-    fn detect(&self, rgb: &RgbImage) -> Result<Vec<Candidate>, FaceError> {
+    /// All faces (after non-maximum suppression) in pixels of `rgb`.
+    pub fn faces(&self, rgb: &RgbImage) -> Result<Vec<Candidate>, FaceError> {
         let (w, h) = (f64::from(rgb.width()), f64::from(rgb.height()));
         let scale = DETECT_EDGE / w.max(h);
         let (sw, sh) = (
@@ -108,9 +109,10 @@ impl YuNet {
         } else {
             resize(rgb, sw, sh, FilterType::Triangle)
         };
-        let (sw, sh) = (sw as usize, sh as usize);
-        let pad_w = (sw - 1) / 32 * 32 + 32;
-        let pad_h = (sh - 1) / 32 * 32 + 32;
+        // The 2023mar model has a fixed 640 × 640 input (OpenCV reshapes the net to the picture,
+        // padded to multiples of 32; ONNX Runtime cannot): the picture sits top left, the rest
+        // stays black — the long edge is 640, so nothing is cut.
+        let (pad_w, pad_h) = (DETECT_EDGE as usize, DETECT_EDGE as usize);
         // NCHW, BGR, raw 0–255, zero padding at the right and bottom.
         let mut data = vec![0f32; 3 * pad_h * pad_w];
         for (x, y, p) in small.enumerate_pixels() {
@@ -170,7 +172,7 @@ impl YuNet {
 
 impl FaceFinder for YuNet {
     fn largest_face(&self, rgb: &RgbImage) -> Option<FaceBox> {
-        let faces = match self.detect(rgb) {
+        let faces = match self.faces(rgb) {
             Ok(f) => f,
             Err(e) => {
                 eprintln!("{e}");
