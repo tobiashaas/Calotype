@@ -149,6 +149,10 @@ Each phase ends with something that works. Phases 0–3 make the first release.
 - Linux as a full platform: `.deb` and AppImage from CI (built since the first release),
   folder mode as its workflow (Lightroom Classic has no Linux version), ONNX Runtime on the CPU,
   CUDA where available. Local builds and tries work in WSL (WSLg shows the window).
+- GPUs on Linux (open): the prebuilt ONNX Runtime of `ort` is CPU only there. AMD needs the
+  ROCm / MIGraphX execution provider, Intel (integrated, Arc, NPU) OpenVINO — both mean building
+  and shipping our own ONNX Runtime; NVIDIA via CUDA. Until then Linux runs on the CPU. (On
+  Windows DirectML covers AMD, Intel and NVIDIA; on macOS CoreML / Metal covers them too.)
 - Not here: darktable / RawTherapee, which Linux photographers use — they read XMP but keep
   their own develop settings; writing for them is the separate "other raw converters" item.
 
