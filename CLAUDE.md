@@ -134,7 +134,8 @@ TODO.md                # Completed + open work items — keep up to date
 | `services/api/src/calotype_api/storage.py` | `blob_store()`: the `S3BlobStore` from the environment |
 | `packages/contracts/openapi/bridge-api.yaml` | OpenAPI spec (Bridge ↔ API contract) |
 | `packages/contracts/openapi/plugin-bridge-api.yaml` | OpenAPI spec (LR plugin ↔ Bridge, local, `X-Calotype-Token`) |
-| `apps/bridge/core/src/outbox.rs` | Background loop: preview → upload → submit job → poll → map results |
+| `apps/bridge/core/src/outbox.rs` | Background loop: preview → `engine.prepare` → `engine.submit` → `engine.check`; owns the SQLite queue, retries / backoff and offline or broken photos |
+| `apps/bridge/core/src/engine.rs` | The `Engine` seam (ADR 013): `prepare` / `submit` / `check` a job; `RemoteEngine` = the server path (upload, idempotent submit, poll, server ids → catalog UUIDs, profile calls); the Rust `LocalEngine` joins as a second variant |
 | `apps/bridge/core/src/server.rs` | Local API for the plugin (127.0.0.1:47600); train / edit / cull requests: typed only `schema_version` + `lr_catalog_uuids` (+ cull `catalog_path`), every other field passed to the server unchanged (`#[serde(flatten)]`) — a new server option needs no Bridge change (`every_server_request_field_passes_through_the_bridge`); a photo registration's unknown top-level fields are stored with the photo and forwarded into the upload metadata (`unknown_photo_fields_reach_the_server`) |
 | `apps/bridge/core/src/preview.rs` | Unedited preview: smallest embedded RAW JPEG ≥ 1200 px (else largest) / original JPEG/TIFF, orientation applied; reads only the first 4 MB when the preview is there (CR3: 2.7x faster from USB, ~85 % less data over a NAS) |
 | `apps/bridge/core/src/whitebalance.rs` | The camera's measured colour temperature from the RAW (Canon ColorData: CR2 MakerNotes, CR3 `CMT3` / `CTMD` track) → `exif_snapshot.wb_measured_kelvin`; a feature for temperature in shoot calibration |
@@ -359,6 +360,7 @@ Nine jobs on push/PR to `main` (the branch itself does not trigger CI — run th
 | 010 | Restore is the one place Calotype writes pixels: developed input, Restored file next to the original, local, never unasked, last step; Denoise only if it beats Lightroom's |
 | 011 | The window's UI is Svelte 5 + TypeScript (Vite) in Tauri; logic stays in Rust behind the Bridge's local API |
 | 012 | The Library is a public GitHub repo (pull requests, upload relay for photographers without GitHub); sharing opt-in per item, CC BY 4.0; Exchange files from the first release |
+| 013 | Two seams carry the port: `Engine` (`RemoteEngine` = server path, `LocalEngine` = Rust; same job through both = parity check) and `Workspace` (Lightroom catalog + plugin channel, or folder + sidecars); `edit` (no I/O), `Models`, `Store` behind them |
 
 Full docs in `docs/adr/`.
 
