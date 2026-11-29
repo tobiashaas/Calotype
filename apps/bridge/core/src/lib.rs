@@ -54,6 +54,8 @@ pub struct StatusSnapshot {
     pub api_reachable: bool,
     /// What runs the jobs: `local` or `remote`.
     pub engine: &'static str,
+    /// The Lightroom plugin polled within the last seconds (the window's commands reach it).
+    pub lightroom: bool,
     pub data_dir: String,
     pub photos: Vec<(String, i64)>,
     pub jobs: Vec<(String, i64)>,
@@ -126,6 +128,7 @@ impl AppState {
             api_base_url: cfg.api_base_url,
             api_reachable: self.engine.reachable().await,
             engine: self.engine.kind(),
+            lightroom: self.automation.plugin_connected(),
             data_dir: self.data_dir.display().to_string(),
             photos,
             jobs,

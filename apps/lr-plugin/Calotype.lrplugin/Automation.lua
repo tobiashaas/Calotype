@@ -1,7 +1,10 @@
---[[ LrInitPlugin: starts the automation channel when bridge.json says "automation": true.
+--[[ LrInitPlugin: the plugin channel — Lightroom's side of the Calotype window.
 
-Off by default. When on, the plugin asks the Bridge every two seconds for a test command
-(GET /v1/automation/next), runs it with AutomationCommands and posts the result back.
+While Lightroom runs, the plugin asks the Bridge every two seconds for a command from the window
+(GET /v1/plugin/next), runs it with AutomationCommands and posts the result back. The window's
+commands (`AutomationCommands.PLUGIN`: folders, select, apply, train …) are always allowed; the
+end-to-end test commands only when bridge.json says "automation": true (the Bridge checks too).
+Without a running Bridge it waits longer between tries and logs only once.
 
 Lightroom specifics this file is built around (each one found in a real run):
 - Reading an undefined global raises an error: this file uses no globals at all.
@@ -26,36 +29,39 @@ local Log = require "Log"
 local prefs = LrPrefs.prefsForPlugin()
 local generation = (tonumber(prefs.automationGeneration) or 0) + 1
 prefs.automationGeneration = generation
-Log.info("plugin init (automation generation %d)", generation)
+Log.info("plugin init (channel generation %d)", generation)
 
 local function current()
   return prefs.automationGeneration == generation
 end
 
+local IDLE_SECONDS = 2
+local AWAY_SECONDS = { 5, 10, 30 } -- Bridge not reachable: wait longer each time
+
 LrTasks.startAsyncTask(function()
   local started, startErr = LrTasks.pcall(function()
-    local cfg, cfgErr = BridgeClient.loadConfig()
-    if not cfg then
-      Log.warn("automation: no bridge config (%s)", tostring(cfgErr))
-      return
-    end
-    if cfg.automation ~= true then return end
-    AutomationState.enabled = true
-    Log.info("automation channel on (generation %d)", generation)
+    local failures = 0
 
     local function step()
-      local command, err = BridgeClient.automationNext()
+      local cfg = BridgeClient.loadConfig()
+      local tests = cfg ~= nil and cfg.automation == true
+      AutomationState.enabled = tests
+      local command, err = BridgeClient.pluginNext()
       if not current() then return end -- a newer plugin took over while we were waiting
       if command == BridgeClient.NO_CONTENT then
-        LrTasks.sleep(2)
+        if failures > 0 then Log.info("plugin channel: Bridge reachable again") end
+        failures = 0
+        LrTasks.sleep(IDLE_SECONDS)
       elseif command then
-        Log.info("automation: %s #%s", tostring(command.command), tostring(command.id))
-        local ok, result = AutomationCommands.run(LrApplication.activeCatalog(), command)
-        local _, postErr = BridgeClient.automationResult(command.id, ok, result)
-        if postErr then Log.warn("automation: result not delivered: %s", postErr) end
+        failures = 0
+        Log.info("plugin channel: %s #%s", tostring(command.command), tostring(command.id))
+        local ok, result = AutomationCommands.run(LrApplication.activeCatalog(), command, { tests = tests })
+        local _, postErr = BridgeClient.pluginResult(command.id, ok, result)
+        if postErr then Log.warn("plugin channel: result not delivered: %s", postErr) end
       else
-        Log.warn("automation: %s", tostring(err))
-        LrTasks.sleep(5)
+        if failures == 0 then Log.warn("plugin channel: %s", tostring(err)) end
+        failures = failures + 1
+        LrTasks.sleep(AWAY_SECONDS[math.min(failures, #AWAY_SECONDS)])
       end
     end
 
@@ -63,13 +69,13 @@ LrTasks.startAsyncTask(function()
       -- One failing step must never end the channel.
       local ok, err = LrTasks.pcall(step)
       if not ok then
-        Log.warn("automation step failed: %s", tostring(err))
+        Log.warn("plugin channel step failed: %s", tostring(err))
         LrTasks.sleep(5)
       end
     end
-    Log.info("automation channel of generation %d ended", generation)
+    Log.info("plugin channel of generation %d ended", generation)
   end)
   if not started then
-    LrDialogs.message("Calotype", "Automation channel failed to start: " .. tostring(startErr), "critical")
+    LrDialogs.message("Calotype", "Plugin channel failed to start: " .. tostring(startErr), "critical")
   end
 end)

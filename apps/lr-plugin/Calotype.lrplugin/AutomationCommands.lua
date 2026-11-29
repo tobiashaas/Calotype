@@ -1,8 +1,10 @@
---[[ Commands of the automation channel (end-to-end tests in a real Lightroom).
+--[[ Commands of the plugin channel (Automation.lua): the window's, and end-to-end tests'.
 
 A fixed set of commands — nothing from a command is ever executed as code. `apply` and
 `train` call the same Actions the menu items use. Every handler gets the catalog and the
-command's args and returns a JSON-serializable table. Call only from an async task. ]]
+command's args and returns a JSON-serializable table. Call only from an async task.
+Commands.PLUGIN are the window's (always allowed); every other command is a test command,
+run only when the channel says tests are on ("automation": true). ]]
 
 local LrApplication = import "LrApplication"
 local LrApplicationView = import "LrApplicationView"
@@ -18,6 +20,9 @@ local Markers = require "Markers"
 local PhotoData = require "PhotoData"
 
 local Commands = {}
+
+--- The window's commands (same list as the Bridge's PLUGIN_COMMANDS).
+Commands.PLUGIN = { ping = true, folders = true, select = true, apply = true, train = true, look_presets = true }
 
 -- Catalog calls yield, and Lua 5.1's pcall cannot yield ("Yielding is not allowed within a C
 -- or metamethod call", found in the first automated run). LrTasks.pcall can.
@@ -475,11 +480,31 @@ function Commands.fresh(catalog, args)
   return Json.object({ reset = reset, snapshot = snapshot, missing = missing })
 end
 
+--- The catalog's folders as Shoots: each with its path, parent and photo count (its own
+--- photos, not its subfolders'), depth-first like Lightroom's Folders panel.
+function Commands.folders(catalog)
+  local out = {}
+  local function walk(folder, parent, depth)
+    local id = folder.localIdentifier
+    out[#out + 1] = Json.object({
+      id = id, parent = parent, depth = depth, name = folder:getName(), path = folder:getPath(),
+      photos = #folder:getPhotos(false),
+    })
+    for _, child in ipairs(folder:getChildren()) do walk(child, id, depth + 1) end
+  end
+  for _, root in ipairs(catalog:getFolders()) do walk(root, nil, 0) end
+  return Json.object({ catalog = catalog:getPath(), folders = out })
+end
+
 --- Run one command; returns ok, result (result = { error = message } on failure).
-function Commands.run(catalog, command)
+--- channel: { tests = bool } from the plugin channel — without tests only Commands.PLUGIN run.
+--- Without a channel (the plugin's own tests) every command runs.
+function Commands.run(catalog, command, channel)
   local handler = Commands[command.command]
-  if type(handler) ~= "function" or command.command == "run" then
-    return false, Json.object({ error = "unknown command " .. tostring(command.command) })
+  local name = command.command
+  if type(handler) ~= "function" or name == "run" or name == "PLUGIN"
+      or (channel and not channel.tests and not Commands.PLUGIN[name]) then
+    return false, Json.object({ error = "unknown command " .. tostring(name) })
   end
   local args = type(command.args) == "table" and command.args or {}
   local ok, result = pcall(handler, catalog, args)

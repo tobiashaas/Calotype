@@ -1,12 +1,14 @@
-//! Automation channel for end-to-end tests in a real Lightroom (opt-in).
+//! The plugin channel: commands for Lightroom from the window (and, opt-in, from end-to-end
+//! tests).
 //!
-//! Lightroom cannot be driven from outside, but the plugin can poll: a test runner puts a
-//! command here, the plugin fetches it (`GET /v1/automation/next`), runs it in Lightroom
-//! with the same code the menu items use, and posts the result back.
+//! Lightroom cannot be driven from outside, but the plugin can poll: the window puts a command
+//! here, the plugin fetches it (`GET /v1/plugin/next`), runs it in Lightroom with the same code
+//! the menu items use, and posts the result back.
 //!
-//! Safety: off unless `"automation": true` in bridge.json (the endpoints answer 404),
-//! loopback + token like every `/v1` call, and only a fixed list of commands — no code
-//! is ever executed from a command.
+//! Safety: loopback + token like every `/v1` call, and only fixed lists of commands — no code
+//! is ever executed from a command. The window's commands ([`PLUGIN_COMMANDS`]) are always on;
+//! the test commands ([`TEST_COMMANDS`]: write settings, probe Develop …) only with
+//! `"automation": true` in bridge.json — the Bridge and the plugin both check.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
@@ -16,15 +18,27 @@ use serde_json::Value;
 
 use crate::db::now;
 
-/// Commands the plugin understands (see apps/lr-plugin/Calotype.lrplugin/Automation.lua).
-pub const COMMANDS: &[&str] = &[
+/// Commands the window may send (AutomationCommands.lua: `Commands.PLUGIN`).
+pub const PLUGIN_COMMANDS: &[&str] = &[
     "ping",
+    "folders",
+    "select",
+    "apply",
+    "train",
+    "look_presets",
+];
+
+/// Seconds without a poll after which the plugin counts as gone (it polls every 2 s).
+pub const PLUGIN_GONE_SECS: i64 = 10;
+
+/// Finished commands are kept this long for their sender to read the result.
+const KEEP_DONE_SECS: i64 = 600;
+
+/// Commands only for end-to-end tests (`"automation": true`).
+pub const TEST_COMMANDS: &[&str] = &[
     "list_photos",
     "develop_settings",
     "set_develop_settings",
-    "apply",
-    "train",
-    "select",
     "straighten_probe",
     "cull",
     "remove_cull_set",
@@ -32,7 +46,6 @@ pub const COMMANDS: &[&str] = &[
     "remove_retouch",
     "mask_probe",
     "set_mask_strength",
-    "look_presets",
     "virtual_copies",
     "fresh",
 ];
@@ -68,14 +81,25 @@ impl AutomationQueue {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub fn enqueue(&self, command: &str, args: Value) -> Result<Command, String> {
-        if !COMMANDS.contains(&command) {
+    /// Queue a command; test commands only when `tests` (automation on).
+    pub fn enqueue(&self, command: &str, args: Value, tests: bool) -> Result<Command, String> {
+        let known =
+            PLUGIN_COMMANDS.contains(&command) || (tests && TEST_COMMANDS.contains(&command));
+        if !known {
             return Err(format!(
                 "unknown command {command:?}; known: {}",
-                COMMANDS.join(", ")
+                if tests {
+                    [PLUGIN_COMMANDS, TEST_COMMANDS].concat().join(", ")
+                } else {
+                    PLUGIN_COMMANDS.join(", ")
+                }
             ));
         }
         let mut inner = self.lock();
+        let cutoff = now() - KEEP_DONE_SECS;
+        inner
+            .commands
+            .retain(|_, c| c.finished_at.is_none_or(|t| t >= cutoff));
         inner.next_id += 1;
         let cmd = Command {
             id: inner.next_id,
@@ -116,6 +140,12 @@ impl AutomationQueue {
         self.lock().commands.get(&id).cloned()
     }
 
+    /// The plugin asked for work within the last [`PLUGIN_GONE_SECS`].
+    pub fn plugin_connected(&self) -> bool {
+        self.plugin_idle_secs()
+            .is_some_and(|s| s <= PLUGIN_GONE_SECS)
+    }
+
     /// Seconds since the plugin last asked for work (None: never).
     pub fn plugin_idle_secs(&self) -> Option<i64> {
         self.lock().plugin_last_poll.map(|t| now() - t)
@@ -130,9 +160,10 @@ mod tests {
     #[test]
     fn commands_flow_through_in_order() {
         let q = AutomationQueue::default();
-        assert!(q.enqueue("rm -rf", json!({})).is_err());
-        let a = q.enqueue("ping", json!({})).unwrap();
-        let b = q.enqueue("list_photos", json!({"limit": 5})).unwrap();
+        assert!(!q.plugin_connected());
+        assert!(q.enqueue("rm -rf", json!({}), true).is_err());
+        let a = q.enqueue("ping", json!({}), false).unwrap();
+        let b = q.enqueue("list_photos", json!({"limit": 5}), true).unwrap();
         assert_eq!(q.next().unwrap().id, a.id);
         assert_eq!(q.get(a.id).unwrap().status, "running");
         q.finish(a.id, true, json!({"lr": "15.1"})).unwrap();
@@ -140,5 +171,17 @@ mod tests {
         assert_eq!(q.next().unwrap().id, b.id);
         assert!(q.next().is_none());
         assert_eq!(q.plugin_idle_secs(), Some(0));
+        assert!(q.plugin_connected());
+    }
+
+    #[test]
+    fn test_commands_need_automation() {
+        let q = AutomationQueue::default();
+        let err = q
+            .enqueue("set_develop_settings", json!({}), false)
+            .unwrap_err();
+        assert!(err.contains("unknown command") && !err.contains("set_develop_settings,"));
+        assert!(q.enqueue("set_develop_settings", json!({}), true).is_ok());
+        assert!(q.enqueue("folders", json!({}), false).is_ok());
     }
 }

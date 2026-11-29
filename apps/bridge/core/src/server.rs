@@ -47,6 +47,10 @@ pub fn router(state: Shared) -> Router {
             post(automation_result),
         )
         .route("/v1/automation/next", get(automation_next))
+        .route("/v1/plugin/next", get(plugin_next))
+        .route("/v1/plugin/commands", post(plugin_enqueue))
+        .route("/v1/plugin/commands/{id}", get(plugin_get))
+        .route("/v1/plugin/commands/{id}/result", post(plugin_result))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token));
     Router::new()
         .route("/health", get(health))
@@ -420,7 +424,10 @@ async fn automation_status(State(state): State<Shared>) -> Response {
     Json(json!({
         "enabled": enabled,
         "plugin_idle_secs": state.automation.plugin_idle_secs(),
-        "commands": crate::automation::COMMANDS,
+        "commands": crate::automation::PLUGIN_COMMANDS
+            .iter()
+            .chain(crate::automation::TEST_COMMANDS)
+            .collect::<Vec<_>>(),
     }))
     .into_response()
 }
@@ -441,9 +448,63 @@ async fn automation_enqueue(State(state): State<Shared>, Json(body): Json<Value>
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    match state.automation.enqueue(&req.command, req.args) {
+    match state.automation.enqueue(&req.command, req.args, true) {
         Ok(cmd) => (StatusCode::ACCEPTED, Json(cmd)).into_response(),
         Err(msg) => error(StatusCode::UNPROCESSABLE_ENTITY, msg),
+    }
+}
+
+// ---- plugin channel (the window's commands for Lightroom, see automation.rs) ----------
+
+/// The plugin asks for work (every 2 s while Lightroom runs).
+async fn plugin_next(State(state): State<Shared>) -> Response {
+    match state.automation.next() {
+        Some(cmd) => Json(cmd).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
+/// The window sends a command; test commands only with automation on. Refused with 503 while
+/// Lightroom is not connected — nothing would pick it up.
+async fn plugin_enqueue(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let req: EnqueueReq = match parse(body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    if !state.automation.plugin_connected() {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Lightroom is not connected (open Lightroom Classic with the Calotype plugin)",
+        );
+    }
+    match state
+        .automation
+        .enqueue(&req.command, req.args, state.config().automation)
+    {
+        Ok(cmd) => (StatusCode::ACCEPTED, Json(cmd)).into_response(),
+        Err(msg) => error(StatusCode::UNPROCESSABLE_ENTITY, msg),
+    }
+}
+
+async fn plugin_get(State(state): State<Shared>, Path(id): Path<u64>) -> Response {
+    match state.automation.get(id) {
+        Some(cmd) => Json(cmd).into_response(),
+        None => error(StatusCode::NOT_FOUND, "unknown command"),
+    }
+}
+
+async fn plugin_result(
+    State(state): State<Shared>,
+    Path(id): Path<u64>,
+    Json(body): Json<Value>,
+) -> Response {
+    let req: ResultReq = match parse(body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    match state.automation.finish(id, req.ok, req.result) {
+        Some(cmd) => Json(cmd).into_response(),
+        None => error(StatusCode::NOT_FOUND, "unknown command"),
     }
 }
 

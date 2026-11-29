@@ -21,6 +21,8 @@
           {status.api_reachable ? t.settings.reachable : t.settings.unreachable}
         {/if}
       </dd>
+      <dt>{t.settings.lightroom}</dt>
+      <dd>{status.lightroom ? t.status.lightroom : t.status.noLightroom}</dd>
       <dt>{t.settings.photos}</dt>
       <dd>{counts(status.photos)}</dd>
       <dt>{t.settings.jobs}</dt>
