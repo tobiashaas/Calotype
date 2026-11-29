@@ -1,0 +1,666 @@
+//! The local engine (ADR 008, 009, 013): train and edit jobs run in the Bridge itself — features
+//! from `calotype-models`, the edit logic from `calotype-edit`, state in `engine.sqlite3`. No
+//! server, no Docker. It answers like the server API, so the outbox, the plugin and folder mode
+//! cannot tell the engines apart.
+//!
+//! Not yet local: culling (refused with `not_supported`) and straighten (no line detector yet:
+//! an edit job asking for it gets no crop).
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+use anyhow::Result;
+use calotype_edit::edits::{training_target, unchanged_since};
+use calotype_edit::masks::{shared_masks, MaskStrengths};
+use calotype_edit::models::{train, Model, TrainingRow, MIN_SAMPLES};
+use calotype_edit::plan::{plan_edit, EditProfile, EditRequest, Exif, PlanError, ShootPhoto};
+use calotype_edit::sliders::{FormatType, Sliders};
+use calotype_edit::Settings;
+use calotype_models::faces::YuNet;
+use calotype_models::features::{histstats_face_v2, FaceFinder};
+use reqwest::StatusCode;
+use serde_json::{json, Value};
+
+use crate::api_client::ServerAnswer;
+use crate::db::JobRow;
+use crate::engine::{PhotoInput, Prepared, Step};
+use crate::local_store::LocalStore;
+
+/// Rust's features differ slightly from Python's (resamplers): a version of their own, so they
+/// are never mixed with vectors computed by the server.
+pub const FEATURE_VERSION: &str = "histstats-face-v2-rs";
+pub const STORE_FILE: &str = "engine.sqlite3";
+
+/// The run of a job, done on a blocking thread.
+type Work = Box<dyn FnOnce(&Inner) -> Result<()> + Send>;
+
+/// Where faces come from: YuNet (downloaded on first use) or a stand-in (tests).
+enum Faces {
+    YuNet {
+        model_dir: PathBuf,
+        loaded: OnceLock<std::result::Result<Arc<YuNet>, String>>,
+    },
+    Fixed(Arc<dyn FaceFinder + Send + Sync>),
+}
+
+struct Inner {
+    store: Mutex<LocalStore>,
+    faces: Faces,
+}
+
+#[derive(Clone)]
+pub struct LocalEngine {
+    inner: Arc<Inner>,
+}
+
+fn lock(m: &Mutex<LocalStore>) -> MutexGuard<'_, LocalStore> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn answer(status: StatusCode, body: Value) -> ServerAnswer {
+    ServerAnswer { status, body }
+}
+
+fn failed(reason: impl Into<String>, code: Option<&str>) -> Step {
+    Step::Failed {
+        reason: reason.into(),
+        code: code.map(str::to_owned),
+    }
+}
+
+/// Seconds of an ISO 8601 capture time ("2024-06-14T15:42:08", offset ignored), as if UTC —
+/// only differences within a shoot matter.
+fn capture_time(raw: Option<&Value>) -> Option<f64> {
+    let s = raw?.as_str()?;
+    let s = s.get(..19)?;
+    let num = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
+    let (y, mo, d) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
+    let (h, mi, se) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 {
+        return None;
+    }
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if mo <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if mo > 2 { mo - 3 } else { mo + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some((days * 86_400 + h * 3600 + mi * 60 + se) as f64)
+}
+
+fn number(v: Option<&Value>) -> Option<f64> {
+    v.and_then(Value::as_f64)
+}
+
+/// The EXIF snapshot (`exif-snapshot-v1`) as the edit plan reads it.
+pub fn exif(snapshot: &Value) -> Exif {
+    let kelvin = number(snapshot.get("wb_measured_kelvin")).filter(|k| *k > 0.0);
+    Exif {
+        capture_time: capture_time(snapshot.get("date_time_original")),
+        measured_kelvin: kelvin,
+        iso: number(snapshot.get("iso")),
+        shutter_speed: number(snapshot.get("shutter_speed")),
+        aperture: number(snapshot.get("aperture")),
+        exposure_bias: number(snapshot.get("exposure_bias")),
+    }
+}
+
+fn settings(v: &Value) -> Settings {
+    v.as_object().cloned().unwrap_or_default()
+}
+
+fn format_type(v: Option<&Value>) -> Option<FormatType> {
+    serde_json::from_value(v?.clone()).ok()
+}
+
+fn strings(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+impl LocalEngine {
+    pub fn open(data_dir: &Path) -> Result<Self> {
+        Ok(Self::with(
+            LocalStore::open(&data_dir.join(STORE_FILE))?,
+            Faces::YuNet {
+                model_dir: calotype_models::store::model_dir(),
+                loaded: OnceLock::new(),
+            },
+        ))
+    }
+
+    /// An engine with its store in memory and the given face finder (tests).
+    pub fn in_memory(faces: Arc<dyn FaceFinder + Send + Sync>) -> Result<Self> {
+        Ok(Self::with(
+            LocalStore::open_in_memory()?,
+            Faces::Fixed(faces),
+        ))
+    }
+
+    fn with(store: LocalStore, faces: Faces) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                store: Mutex::new(store),
+                faces,
+            }),
+        }
+    }
+
+    fn face_finder(
+        inner: &Inner,
+    ) -> std::result::Result<Arc<dyn FaceFinder + Send + Sync>, String> {
+        match &inner.faces {
+            Faces::Fixed(f) => Ok(f.clone()),
+            Faces::YuNet { model_dir, loaded } => loaded
+                .get_or_init(|| {
+                    calotype_models::store::model_path_in(model_dir, "yunet", true)
+                        .map_err(|e| e.to_string())
+                        .and_then(|p| YuNet::load(&p).map_err(|e| e.to_string()))
+                        .map(Arc::new)
+                })
+                .clone()
+                .map(|y| y as Arc<dyn FaceFinder + Send + Sync>),
+        }
+    }
+
+    /// Features of the preview and the photo's settings and EXIF, stored under its catalog UUID.
+    pub async fn prepare(&self, input: PhotoInput) -> Prepared {
+        let inner = self.inner.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            let faces = match Self::face_finder(&inner) {
+                Ok(f) => f,
+                // No face model yet (offline on first use): try again later, never without faces
+                // — the vectors of one profile must all be made the same way.
+                Err(e) => return Prepared::Later(format!("face model unavailable: {e}")),
+            };
+            let vector = match histstats_face_v2(&input.jpeg, faces.as_ref()) {
+                Ok(v) => v,
+                Err(e) => return Prepared::Failed(e.to_string()),
+            };
+            let mut snapshot = input.photo.exif_snapshot.clone();
+            if let (Some(k), Some(map)) = (input.measured_kelvin, snapshot.as_object_mut()) {
+                map.insert("wb_measured_kelvin".into(), json!(k));
+            } else if let Some(k) = input.measured_kelvin {
+                snapshot = json!({ "wb_measured_kelvin": k });
+            }
+            match lock(&inner.store).put_photo(
+                &input.uuid,
+                &input.photo.lr_develop_settings,
+                &snapshot,
+                &vector,
+                FEATURE_VERSION,
+            ) {
+                Ok(()) => Prepared::Ready(input.uuid),
+                Err(e) => Prepared::Later(e.to_string()),
+            }
+        });
+        task.await
+            .unwrap_or_else(|e| Prepared::Later(format!("feature task failed: {e}")))
+    }
+
+    pub async fn submit(&self, job: &JobRow, photo_ids: Vec<String>) -> Step {
+        let request = job.request.clone();
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let (profile_id, work): (Option<String>, Work) = match job.kind.as_str() {
+            "train" => match self.accept_train(&job_id, &request, &photo_ids) {
+                Ok((profile_id, retrain)) => {
+                    let (jid, pid) = (job_id.clone(), profile_id.clone());
+                    (
+                        Some(profile_id),
+                        Box::new(move |inner: &Inner| {
+                            run_train(inner, &jid, &pid, retrain, &request)
+                        }),
+                    )
+                }
+                Err(step) => return step,
+            },
+            "edit" => match self.accept_edit(&request) {
+                Ok(profile) => {
+                    let jid = job_id.clone();
+                    let pid = request["profile_id"].as_str().map(str::to_owned);
+                    (
+                        pid,
+                        Box::new(move |inner: &Inner| {
+                            run_edit(inner, &jid, profile, &request, &photo_ids)
+                        }),
+                    )
+                }
+                Err(step) => return step,
+            },
+            "cull" => {
+                return failed(
+                    "culling is not available in the local engine yet — set \"engine\" to \
+                         \"remote\" in bridge.json for culling",
+                    Some("not_supported"),
+                )
+            }
+            other => return failed(format!("unknown job kind {other}"), None),
+        };
+        if let Err(e) = lock(&self.inner.store).add_job(&job_id, &job.kind) {
+            return Step::Later(e.to_string());
+        }
+        let inner = self.inner.clone();
+        let jid = job_id.clone();
+        tokio::task::spawn_blocking(move || {
+            lock(&inner.store).set_job_running(&jid).ok();
+            if let Err(e) = work(&inner) {
+                tracing::warn!(job = %jid, "local job failed: {e:#}");
+                lock(&inner.store)
+                    .fail_job(&jid, &format!("{e:#}"), "processing_error")
+                    .ok();
+            }
+        });
+        Step::Submitted {
+            engine_job_id: job_id,
+            profile_id,
+        }
+    }
+
+    /// A train request: the profile it trains (new, or the one it retrains).
+    fn accept_train(
+        &self,
+        job_id: &str,
+        request: &Value,
+        photo_ids: &[String],
+    ) -> std::result::Result<(String, bool), Step> {
+        let store = lock(&self.inner.store);
+        let accepted = strings(request.get("accepted_lr_catalog_uuids"));
+        let untouched = request
+            .get("untouched")
+            .cloned()
+            .filter(Value::is_object)
+            .unwrap_or(json!({}));
+        let (profile_id, retrain) = match request.get("profile_id").and_then(Value::as_str) {
+            Some(id) => match store.profile(id) {
+                Ok(Some(p)) if !p.deleted => (p.id, true),
+                Ok(_) => return Err(failed("HTTP 404: profile not found", None)),
+                Err(e) => return Err(Step::Later(e.to_string())),
+            },
+            None => {
+                let id = uuid::Uuid::new_v4().to_string();
+                let text = |k: &str, d: &str| {
+                    request
+                        .get(k)
+                        .and_then(Value::as_str)
+                        .unwrap_or(d)
+                        .to_owned()
+                };
+                if let Err(e) = store.create_profile(
+                    &id,
+                    &text("profile_name", "Profile"),
+                    &text("genre", "general"),
+                    &text("format_type", "raw"),
+                    &text("color_type", "color"),
+                    request
+                        .get("base_preset")
+                        .filter(|v| v.is_object())
+                        .unwrap_or(&json!({})),
+                    request.get("accepted_marker").filter(|v| v.is_object()),
+                ) {
+                    return Err(Step::Later(e.to_string()));
+                }
+                (id, false)
+            }
+        };
+        if retrain {
+            if let Some(marker) = request.get("accepted_marker").filter(|v| v.is_object()) {
+                store.set_profile_marker(&profile_id, Some(marker)).ok();
+            }
+        }
+        if let Err(e) = store.add_train_job(job_id, &profile_id, photo_ids, &untouched, &accepted) {
+            return Err(Step::Later(e.to_string()));
+        }
+        Ok((profile_id, retrain))
+    }
+
+    /// An edit request: the profile it edits with (or none, learning from the edited photos).
+    fn accept_edit(&self, request: &Value) -> std::result::Result<EditProfile, Step> {
+        match request.get("profile_id").and_then(Value::as_str) {
+            Some(id) => {
+                let profile = match lock(&self.inner.store).profile(id) {
+                    Ok(Some(p)) if !p.deleted => p,
+                    Ok(_) => return Err(failed("HTTP 422: profile not found", None)),
+                    Err(e) => return Err(Step::Later(e.to_string())),
+                };
+                let model: Option<Model> = profile
+                    .model
+                    .as_ref()
+                    .and_then(|m| serde_json::from_value(m.clone()).ok());
+                if profile.status != "ready" || model.is_none() {
+                    return Err(failed(
+                        format!("profile is not ready ({})", profile.status),
+                        Some("profile_not_ready"),
+                    ));
+                }
+                Ok(EditProfile {
+                    format: format_type(Some(&json!(profile.format_type)))
+                        .unwrap_or(FormatType::Raw),
+                    model,
+                    base_preset: settings(&profile.base_preset),
+                    retouch: serde_json::from_value::<MaskStrengths>(profile.retouch.clone())
+                        .unwrap_or_default(),
+                })
+            }
+            None => {
+                let learn = request["learn_from_edits"].as_bool().unwrap_or(false);
+                match format_type(request.get("format_type")) {
+                    Some(format) if learn => Ok(EditProfile {
+                        format,
+                        model: None,
+                        base_preset: Settings::new(),
+                        retouch: MaskStrengths::new(),
+                    }),
+                    _ => Err(failed(
+                        "HTTP 422: without a profile an edit job needs learn_from_edits and \
+                         format_type",
+                        None,
+                    )),
+                }
+            }
+        }
+    }
+
+    pub async fn check(
+        &self,
+        _job: &JobRow,
+        engine_job_id: &str,
+        uuid_by_photo: &HashMap<String, String>,
+    ) -> Step {
+        let stored = match lock(&self.inner.store).job(engine_job_id) {
+            Ok(Some(j)) => j,
+            Ok(None) => return failed("unknown local job", None),
+            Err(e) => return Step::Later(e.to_string()),
+        };
+        match stored.status.as_str() {
+            "completed" => Step::Completed(stored.outcome.map(|o| map_outcome(o, uuid_by_photo))),
+            "failed" => failed(
+                stored.failure_reason.unwrap_or_else(|| "failed".into()),
+                stored.failure_code.as_deref(),
+            ),
+            other => Step::Running(other.to_owned()),
+        }
+    }
+
+    pub fn profiles(&self) -> Result<Value> {
+        let list = lock(&self.inner.store).profiles()?;
+        Ok(Value::Array(list.iter().map(|p| p.response()).collect()))
+    }
+
+    pub fn update_profile(&self, profile_id: &str, body: &Value) -> Result<ServerAnswer> {
+        let store = lock(&self.inner.store);
+        let Some(profile) = store.profile(profile_id)?.filter(|p| !p.deleted) else {
+            return Ok(answer(
+                StatusCode::NOT_FOUND,
+                json!({"detail": "profile not found"}),
+            ));
+        };
+        if let Some(name) = body.get("name").and_then(Value::as_str) {
+            if name.is_empty() || name.chars().count() > 256 {
+                return Ok(answer(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    json!({"detail": "name must be 1 to 256 characters"}),
+                ));
+            }
+            store.rename_profile(profile_id, name)?;
+        }
+        if let Some(marker) = body.get("accepted_marker") {
+            let removes = marker.is_null() || marker["kind"] == "none";
+            store.set_profile_marker(profile_id, (!removes).then_some(marker))?;
+        }
+        let updated = store.profile(&profile.id)?.expect("profile exists");
+        Ok(answer(StatusCode::OK, updated.response()))
+    }
+
+    pub fn delete_profile(&self, profile_id: &str) -> Result<ServerAnswer> {
+        let store = lock(&self.inner.store);
+        if store.profile(profile_id)?.is_none() {
+            return Ok(answer(
+                StatusCode::NOT_FOUND,
+                json!({"detail": "profile not found"}),
+            ));
+        }
+        store.delete_profile(profile_id)?;
+        Ok(answer(StatusCode::NO_CONTENT, Value::Null))
+    }
+}
+
+/// Edit results keyed by catalog UUID, like the server path.
+fn map_outcome(outcome: Value, uuid_by_photo: &HashMap<String, String>) -> Value {
+    let Value::Array(rows) = outcome else {
+        return outcome;
+    };
+    Value::Array(
+        rows.into_iter()
+            .filter_map(|mut r| {
+                let id = r["photo_id"].as_str()?.to_owned();
+                let uuid = uuid_by_photo.get(&id).cloned().unwrap_or(id);
+                let obj = r.as_object_mut()?;
+                obj.remove("photo_id");
+                obj.insert("lr_catalog_uuid".into(), json!(uuid));
+                Some(r)
+            })
+            .collect(),
+    )
+}
+
+/// Training photos, placeholders and Accepted photos of a profile: every train job so far (this
+/// one included, stored on accept), photos in order and once, the newest placeholder per key.
+fn merged_training(
+    store: &LocalStore,
+    profile_id: &str,
+) -> Result<(Vec<String>, Settings, Vec<String>)> {
+    let mut ids: Vec<String> = Vec::new();
+    let mut untouched = Settings::new();
+    let mut accepted: Vec<String> = Vec::new();
+    for (photo_ids, u, acc) in store.train_jobs(profile_id)? {
+        for id in photo_ids {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        for id in acc {
+            if !accepted.contains(&id) {
+                accepted.push(id);
+            }
+        }
+        untouched.extend(settings(&u));
+    }
+    Ok((ids, untouched, accepted))
+}
+
+/// What a training run reads from the store before it trains (without holding the store).
+struct TrainingSet {
+    vectors: Vec<Vec<f64>>,
+    targets: Vec<Sliders>,
+    as_shot: Vec<bool>,
+    times: Vec<Option<f64>>,
+    used: Vec<Settings>,
+}
+
+fn run_train(
+    inner: &Inner,
+    job_id: &str,
+    profile_id: &str,
+    retrain: bool,
+    _request: &Value,
+) -> Result<()> {
+    let set = read_training_set(&lock(&inner.store), job_id, profile_id)?;
+    if set.vectors.len() < MIN_SAMPLES {
+        let reason = format!(
+            "only {} usable training photos, need at least {MIN_SAMPLES}",
+            set.vectors.len()
+        );
+        let store = lock(&inner.store);
+        // A retrained profile keeps its earlier model and stays usable.
+        store.set_profile_status(
+            profile_id,
+            if retrain { "ready" } else { "failed" },
+            Some(&reason),
+        )?;
+        return store.fail_job(job_id, &reason, "too_few_photos");
+    }
+    let rows: Vec<TrainingRow> = (0..set.vectors.len())
+        .map(|i| TrainingRow {
+            vector: &set.vectors[i],
+            target: &set.targets[i],
+            as_shot: set.as_shot[i],
+            capture_time: set.times[i],
+        })
+        .collect();
+    // The long part, without holding the store: checks and other jobs go on meanwhile.
+    let model = train(&rows, FEATURE_VERSION).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let retouch: BTreeMap<String, BTreeMap<String, f64>> = shared_masks(&set.used, 0.5);
+    let store = lock(&inner.store);
+    store.set_profile_model(
+        profile_id,
+        &serde_json::to_value(&model)?,
+        &serde_json::to_value(&retouch)?,
+    )?;
+    tracing::info!(job = %job_id, profile = %profile_id, photos = rows.len(), "local train job completed");
+    store.complete_job(job_id, None)
+}
+
+fn read_training_set(store: &LocalStore, job_id: &str, profile_id: &str) -> Result<TrainingSet> {
+    let profile = store
+        .profile(profile_id)?
+        .ok_or_else(|| anyhow::anyhow!("profile {profile_id} vanished"))?;
+    let format = format_type(Some(&json!(profile.format_type))).unwrap_or(FormatType::Raw);
+    let (photo_ids, untouched, accepted) = merged_training(store, profile_id)?;
+
+    let mut vectors: Vec<Vec<f64>> = Vec::new();
+    let mut targets: Vec<Sliders> = Vec::new();
+    let mut as_shot: Vec<bool> = Vec::new();
+    let mut times: Vec<Option<f64>> = Vec::new();
+    let mut used: Vec<Settings> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    for id in &photo_ids {
+        let Some(photo) = store.photo(id)? else {
+            skipped.push(format!("{id}: not found"));
+            continue;
+        };
+        let current = settings(&photo.settings);
+        if !accepted.contains(id) {
+            let results = store.results_for_photo(id)?;
+            if let Some(applied) = results.first() {
+                let earlier: Vec<Settings> = results[1..]
+                    .iter()
+                    .map(|r| settings(&r.lr_settings))
+                    .collect();
+                if unchanged_since(&settings(&applied.lr_settings), &current, format, &earlier) {
+                    skipped.push(format!(
+                        "{id}: still Calotype's result of job {}, not accepted",
+                        applied.job_id
+                    ));
+                    continue;
+                }
+            }
+        }
+        let target = training_target(&current, format, Some(&untouched));
+        if target.sliders.is_empty() {
+            skipped.push(format!("{id}: no slider the photographer decided"));
+            continue;
+        }
+        let Some(vector) = photo.vector.clone() else {
+            skipped.push(format!("{id}: preview unavailable"));
+            continue;
+        };
+        vectors.push(vector);
+        targets.push(target.sliders);
+        as_shot.push(target.as_shot);
+        times.push(exif(&photo.exif).capture_time);
+        used.push(current);
+    }
+    if !skipped.is_empty() {
+        tracing::warn!(job = %job_id, "skipped {} training photos: {}", skipped.len(),
+            skipped.iter().take(20).cloned().collect::<Vec<_>>().join("; "));
+    }
+    Ok(TrainingSet {
+        vectors,
+        targets,
+        as_shot,
+        times,
+        used,
+    })
+}
+
+fn run_edit(
+    inner: &Inner,
+    job_id: &str,
+    profile: EditProfile,
+    request: &Value,
+    photo_ids: &[String],
+) -> Result<()> {
+    let edit = EditRequest::from_payload(request);
+    if edit.straighten {
+        tracing::warn!(job = %job_id, "straighten asked, but the local engine has no line detector yet");
+    }
+    let mut photos = Vec::with_capacity(photo_ids.len());
+    {
+        let store = lock(&inner.store);
+        for id in photo_ids {
+            if let Some(p) = store.photo(id)? {
+                photos.push(ShootPhoto {
+                    photo_id: p.id,
+                    settings: settings(&p.settings),
+                    vector: p.vector,
+                    exif: exif(&p.exif),
+                    analysis: None,
+                });
+            }
+        }
+    }
+    let profile_id = request["profile_id"].as_str();
+    let plan = plan_edit(&edit, &profile, &photos);
+    let store = lock(&inner.store);
+    match plan {
+        Ok(plan) => {
+            let mut outcome = Vec::with_capacity(plan.results.len());
+            for r in plan.results {
+                let settings = Value::Object(r.lr_settings);
+                store.add_result(job_id, &r.photo_id, profile_id, &settings)?;
+                let mut row = json!({ "photo_id": r.photo_id, "lr_settings": settings });
+                if let Some(retouch) = r.retouch.filter(|m| !m.is_empty()) {
+                    row["retouch"] = serde_json::to_value(retouch)?;
+                }
+                if r.kept_crop {
+                    row["kept_crop"] = json!(true);
+                }
+                outcome.push(row);
+            }
+            for note in &plan.notes {
+                tracing::info!(job = %job_id, "{note}");
+            }
+            store.complete_job(job_id, Some(&Value::Array(outcome)))
+        }
+        Err(PlanError::NoExamples) => store.fail_job(
+            job_id,
+            "no edited photos in the selection to learn the look from",
+            "no_examples",
+        ),
+        Err(PlanError::Predict(e)) => store.fail_job(job_id, &format!("{e:?}"), "processing_error"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_times_differ_by_their_seconds() {
+        let t = |s: &str| capture_time(Some(&json!(s))).unwrap();
+        assert_eq!(t("2024-06-14T15:42:08") - t("2024-06-14T15:41:00"), 68.0);
+        assert_eq!(
+            t("2024-03-01T00:00:00") - t("2024-02-29T00:00:00"),
+            86_400.0
+        );
+        assert_eq!(t("2024-06-14T15:42:08+02:00"), t("2024-06-14T15:42:08"));
+        assert!(capture_time(Some(&json!("not a date"))).is_none());
+    }
+}

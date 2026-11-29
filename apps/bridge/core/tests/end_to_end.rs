@@ -182,6 +182,7 @@ fn state_with(api: &str, dir: &std::path::Path, automation: bool) -> Arc<AppStat
         api_base_url: api.into(),
         automation,
         install_presets: false,
+        engine: "remote".into(),
     };
     Arc::new(AppState::new(
         dir.to_path_buf(),
