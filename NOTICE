@@ -5,3 +5,43 @@ This product includes software developed by the Calotype project
 (https://github.com/tobiashaas/Calotype).
 
 The looks and retouch presets in presets/ are dedicated to the public domain under CC0 1.0.
+
+--------------------------------------------------------------------------------
+Restore models and tools (tools/restore)
+
+Calotype's restore weights (calotype_v4, calotype_sr_x2, calotype_denoise_v3) are
+licensed under the Apache License 2.0, like the rest of the project.
+
+The sharpen weights calotype_v4 were made by fine-tuning the NAFNet-REDS-width64
+weights and therefore build on the following works; changes were made (further
+training on other data):
+
+  NAFNet — "Simple Baselines for Image Restoration", Liangyu Chen, Xiaojie Chu,
+  Xiangyu Zhang, Jian Sun (ECCV 2022). Code and pretrained weights: MIT License,
+  Copyright (c) 2022 megvii-model. https://github.com/megvii-research/NAFNet
+  Weights loaded in the safetensors conversion mlx-community/NAFNet-REDS-width64 (MIT).
+
+  REDS dataset — "NTIRE 2019 Challenge on Video Deblurring and Super-Resolution:
+  Dataset and Study", Seungjun Nah, Sungyong Baik, Seokil Hong, Gyeongsik Moon,
+  Sanghyun Son, Radu Timofte, Kyoung Mu Lee (CVPR Workshops 2019). Licensed under
+  CC BY 4.0. https://seungjunnah.github.io/Datasets/reds.html
+  The NAFNet-REDS weights were trained on it.
+
+  RealBlur dataset — "Real-World Blur Dataset for Learning and Benchmarking
+  Deblurring Algorithms", Jaesung Rim, Haeyun Lee, Jucheol Won, Sunghyun Cho
+  (ECCV 2020). Licensed under CC BY 4.0. https://github.com/rimchang/RealBlur
+  RealBlur-J training pairs were part of the fine-tuning data.
+
+  CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
+
+The network definitions in tools/restore are own implementations of published
+architectures:
+
+  NAFNet and its test-time local converter (see above, MIT).
+  Restormer — Syed Waqas Zamir, Aditya Arora, Salman Khan, Munawar Hayat,
+  Fahad Shahbaz Khan, Ming-Hsuan Yang (CVPR 2022). MIT License,
+  Copyright (c) 2022 Syed Waqas Zamir and contributors. https://github.com/swz30/Restormer
+  RRDBNet — from ESRGAN, Xintao Wang et al. (ECCV Workshops 2018), in the layer
+  naming of Real-ESRGAN (BSD 3-Clause, Copyright (c) 2021 Xintao Wang,
+  https://github.com/xinntao/Real-ESRGAN). calotype_sr_x2 and calotype_denoise_v3
+  use this architecture and were trained from scratch; no third-party weights.

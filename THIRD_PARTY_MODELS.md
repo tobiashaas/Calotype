@@ -18,6 +18,20 @@ code: `libs/culling/src/calotype_culling/models.py`.
 
 Libraries with built-in models: OpenCV (Apache-2.0), MediaPipe (Apache-2.0).
 
+## Calotype's own restore models
+
+Trained by the project ([`tools/restore`](tools/restore/README.md)), weights under **Apache-2.0**.
+Not downloadable yet — the app fetches none of them; the checksums are those of the ONNX exports
+of 2026-11-29. Attributions: [`NOTICE`](NOTICE).
+
+| Name | Used for | Built on (license) | SHA-256 (ONNX) |
+|---|---|---|---|
+| `calotype_v4` | Sharpen blurred photos | Fine-tune of NAFNet-REDS-width64 (code and weights MIT; REDS dataset CC BY 4.0) on RealBlur-J pairs (CC BY 4.0) and synthetic shake on the maintainer's photos | `41da15870d33181011e744a9c355b5354523f09b81363397ba7a4f8fcbbac98b` |
+| `calotype_sr_x2` | Upscale 2× | RRDBNet architecture, trained from scratch on the maintainer's photos | `1ca18233e9e418e3c11c0c8c3320e30d0ef0766a8e5544662f768f9264578f1c` |
+| `calotype_denoise_v3` | Denoise developed photos | RRDBNet architecture, trained from scratch on the maintainer's photos and noise patches cut from them | `415cf6ff8609e78db3abd0a2fb17719b924832f7a52b1027b211e7bb97a65da6` |
+
+The training photos and noise patches are client photos and are not published.
+
 ## Rules
 
 - Before adding a model, check the license of the **weights**, not just the code; they often
