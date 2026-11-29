@@ -1,0 +1,13 @@
+[package]
+name = "calotype-edit"
+description = "Calotype's edit pipeline in Rust (ADR 009, 013): Lightroom sliders, edits, looks, compose, models, edit plan — no I/O"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "calotype_edit"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
