@@ -65,12 +65,16 @@ Teaching an existing Profile again from all its Training photos plus new ones, s
 _Avoid_: new training, re-create
 
 **Accepted photo**:
-A Photo the photographer reviewed after Calotype applied a Profile and left as it was, and marked with their Marker; it teaches the Profile that Calotype got it right. A Photo left as Calotype set it without the Marker teaches nothing — otherwise the Profile would learn from itself.
+A Photo the photographer left as Calotype set it, in a Finished shoot or marked with their Marker; it teaches the Profile that Calotype got it right. A Photo left as Calotype set it in a Shoot still being worked on teaches nothing — otherwise the Profile would learn from itself.
 _Avoid_: approved, confirmed, feedback
 
 **Marker**:
-How a photographer marks Accepted photos — a colour label or a minimum star rating of their choice (every photographer uses labels and stars differently), or none. Each Profile keeps its photographer's Marker.
+How a photographer marks single Accepted photos before their Shoot is finished — a colour label or a minimum star rating of their choice (every photographer uses labels and stars differently), or none. Each Profile keeps its photographer's Marker.
 _Avoid_: tag, flag (a flag is a pick/reject Decision)
+
+**Finish**:
+The photographer declaring a Shoot done; from then on every Photo in it is final, so its Accepted photos and Corrections can teach the Profile.
+_Avoid_: close, complete, archive
 
 **Correction**:
 A change the photographer makes to a Photo after Calotype applied a Profile; the strongest signal a Profile can learn from.
@@ -102,8 +106,12 @@ The local slider values the photographer uses inside one kind of AI mask.
 ## A shoot
 
 **Shoot**:
-The Photos of one occasion (a wedding, a client job) edited together, usually one folder or collection.
-_Avoid_: session, job, event
+The Photos of one occasion (a wedding, a client job) edited together: one folder, in a Lightroom catalog or on disk.
+_Avoid_: session, job, event, album
+
+**Finished shoot**:
+A Shoot the photographer has Finished.
+_Avoid_: closed shoot, done
 
 **Scene**:
 Photos of a Shoot taken close in time under the same light (the hut, the evening reception); the photographer edits a Scene alike.
@@ -154,6 +162,30 @@ _Avoid_: class, category
 **Decision**:
 The photographer's own verdict on a Photo (pick flag or stars) that Culling learns from.
 _Avoid_: label, rating
+
+## Restore
+
+**Restore**:
+Making new pixels from a developed Photo — sharpening blur, upscaling — where Sliders cannot help; the original stays as it is.
+_Avoid_: enhance, AI filter, fix
+
+**Restored file**:
+The new image Restore writes next to its original, never in its place.
+_Avoid_: output, export, copy
+
+**Strength**:
+How much of a Restore is laid over the original, from none to full.
+_Avoid_: amount, intensity, opacity
+
+## Sharing
+
+**Exchange file**:
+One Look or Profile as a single file, with its author, licence and checksum, so it can move between photographers or machines.
+_Avoid_: export, bundle, package
+
+**Library**:
+The public collection of Exchange files photographers chose to share as their own work.
+_Avoid_: marketplace, store, hub, community presets
 
 ## Where it runs
 

@@ -30,7 +30,7 @@ folders (renamed from LR-FrameFlow, see ADR 006; website `calotype.xyz`, repo
 | Phase 6 — Culling | ✅ First version | Cull job end to end (plugin menu → Bridge → API → `cull_worker` → collections Keep / Check / Sort out in Lightroom): learns from the stars/flags among the selected photos, else starter rules; verified in Lightroom 15.6 (80 photos in 14 s, 85 % agreement with existing stars). Measured against a photographer's real exports: ROC-AUC 0.654 — see ADR 005 |
 
 | Phase 7 — Retouch, looks, straighten | ✅ Done | AI-mask retouch via presets + `updateAISettings`; eighteen own looks (CC0, one with Lightroom 16 glow) installed by the Bridge; straighten with Lightroom-exact crop — all verified in Lightroom |
-| Next | 🔜 | Culling profiles from earlier shoots, learned mask strengths in folder mode, white balance relative to as-shot, other raw converters, training on the maintainer's own wedding archive |
+| Next | 🔜 | **The Calotype app** ([`docs/plan/desktop-app.md`](docs/plan/desktop-app.md), ADR 008–012): local-only, Rust-only Bridge with a Svelte window — Phase 0 wireframes + frozen yardstick, Phase 1 Edit ported to Rust, Phase 2 window, Phase 3 Windows release; then Culling, Restore, Library, macOS |
 
 See `TODO.md` for the detailed task breakdown.
 
@@ -354,6 +354,11 @@ Nine jobs on push/PR to `main` (the branch itself does not trigger CI — run th
 | 005 | Culling: many explainable features, weights learned from the photographer's decisions, three buckets with reasons |
 | 006 | The project is called Calotype (formerly LR-FrameFlow, briefly Tarsier); every name and the migration of old installations |
 | 007 | Worker runtime (`libs/worker-runtime`: job lifecycle, DLQ, heartbeat, reaper, feature store), blob store in `libs/io`; workers on the `Store` interface |
+| 008 | The app runs everything locally: no server, Docker or account; SQLite, one machine; the maintainer's Postgres data migrates once |
+| 009 | Only Rust ships in the app; Python stays as reference / measuring lab; port module by module (Edit → Culling → Restore) against a frozen yardstick |
+| 010 | Restore is the one place Calotype writes pixels: developed input, Restored file next to the original, local, never unasked, last step; Denoise only if it beats Lightroom's |
+| 011 | The window's UI is Svelte 5 + TypeScript (Vite) in Tauri; logic stays in Rust behind the Bridge's local API |
+| 012 | The Library is a public GitHub repo (pull requests, upload relay for photographers without GitHub); sharing opt-in per item, CC BY 4.0; Exchange files from the first release |
 
 Full docs in `docs/adr/`.
 
