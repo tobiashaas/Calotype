@@ -3,8 +3,11 @@
 
 use std::path::PathBuf;
 
+use calotype_edit::compose::{compose, ComposeOptions};
 use calotype_edit::edits::{edited_photos, keeps_as_shot, training_target, unchanged_since};
+use calotype_edit::masks::shared_masks;
 use calotype_edit::sliders::{from_lightroom, to_lightroom, FormatType, Sliders};
+use calotype_edit::style::{apply_preset, apply_style, shared_style};
 use calotype_edit::Settings;
 use serde_json::Value;
 
@@ -144,4 +147,67 @@ fn edits_match_python() {
         n += 1;
     }
     assert_eq!(n, 16);
+}
+
+fn settings_list(v: &Value) -> Vec<Settings> {
+    v.as_array().unwrap().iter().map(settings).collect()
+}
+
+#[test]
+fn style_masks_and_compose_match_python() {
+    let mut n = 0;
+    for case in cases("style") {
+        let got = match case["fn"].as_str().unwrap() {
+            "shared_style" => Value::Object(shared_style(&settings_list(&case["settings"]), 0.5)),
+            "shared_masks" => {
+                serde_json::to_value(shared_masks(&settings_list(&case["settings"]), 0.5)).unwrap()
+            }
+            "apply_style" => Value::Object(apply_style(
+                &settings(&case["predicted"]),
+                Some(&settings(&case["preset"])),
+            )),
+            "apply_preset" => Value::Object(apply_preset(
+                &settings(&case["predicted"]),
+                Some(&settings(&case["preset"])),
+            )),
+            "compose" => {
+                let kw = &case["kwargs"];
+                let opt = |k: &str| kw.get(k).map(settings);
+                let (preset, shoot_look, crop, own) = (
+                    opt("preset"),
+                    opt("shoot_look"),
+                    opt("crop"),
+                    opt("own_settings"),
+                );
+                let c = compose(
+                    &sliders(&case["predicted"]),
+                    format(&case),
+                    &ComposeOptions {
+                        preset: preset.as_ref(),
+                        chosen_look: kw["chosen_look"].as_bool().unwrap_or(false),
+                        shoot_look: shoot_look.as_ref(),
+                        crop: crop.as_ref(),
+                        own_settings: own.as_ref(),
+                    },
+                );
+                assert_eq!(
+                    c.kept_crop,
+                    case["kept_crop"].as_bool().unwrap(),
+                    "kept_crop {kw}"
+                );
+                assert_close(
+                    &Value::Object(c.settings),
+                    &case["settings"],
+                    1e-12,
+                    "compose",
+                );
+                n += 1;
+                continue;
+            }
+            other => panic!("unknown fn {other}"),
+        };
+        assert_close(&got, &case["out"], 1e-12, case["fn"].as_str().unwrap());
+        n += 1;
+    }
+    assert_eq!(n, 10);
 }

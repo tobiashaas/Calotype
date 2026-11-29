@@ -5,8 +5,11 @@
 //! `libs/inference-pipeline`, `plan.py`) and checked against the frozen fixtures in
 //! `tools/parity/fixtures`.
 
+pub mod compose;
 pub mod edits;
+pub mod masks;
 pub mod sliders;
+pub mod style;
 
 /// Lightroom develop settings as they come from the catalog, the plugin or a sidecar.
 pub type Settings = serde_json::Map<String, serde_json::Value>;
