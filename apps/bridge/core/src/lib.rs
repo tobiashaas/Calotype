@@ -17,6 +17,7 @@ pub mod local;
 pub mod local_store;
 pub mod looks;
 pub mod markers;
+pub mod maturity;
 pub mod migrate;
 pub mod outbox;
 pub mod presets;

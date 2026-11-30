@@ -401,7 +401,11 @@ paths:
       security: [{ token: [] }]
       responses:
         "200":
-          description: Same payload as the server's `GET /v1/profiles`
+          description: >-
+            Same payload as the server's `GET /v1/profiles`. The local engine adds per profile
+            `learned_photos` (photos its model learned from) and `maturity` — {stage: learning |
+            usable | good | mature, learned, next_at, next_stage, marks: [[count, stage]],
+            mature_at, retrain_every}, stages measured on a learning curve (maturity.rs).
           content:
             application/json:
               schema: { type: array, items: { type: object, additionalProperties: true } }

@@ -88,6 +88,17 @@ export const t = {
     background: "Das Training läuft im Hintergrund weiter. Das Profil ist fertig, sobald es unter Profile als bereit steht.",
     close: "Fertig",
   },
+  maturity: {
+    stage: {
+      learning: "Lernt noch",
+      usable: "Brauchbar",
+      good: "Gut",
+      mature: "Ausgereift",
+    } as Record<string, string>,
+    learned: (n: number) => `${n.toLocaleString("de-DE")} Fotos gelernt`,
+    toNext: (n: number, stage: string) => `noch ${n.toLocaleString("de-DE")} bis ${stage.toLowerCase()}`,
+    mature: "deine Korrekturen halten es aktuell",
+  },
   looks: {
     title: "Looks",
     lead: "Deine Lightroom-Vorgaben als Look für ein Profil oder einen Shoot.",

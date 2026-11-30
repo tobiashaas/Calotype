@@ -5,6 +5,8 @@
   import { api, type LearningPlan, type Profile, type Progress, type ShootPhoto } from "../lib/api";
   import type { Finished } from "../lib/finished.svelte";
   import ProgressBar from "../lib/ProgressBar.svelte";
+  import MaturityBar from "../lib/MaturityBar.svelte";
+  import type { Maturity } from "../lib/api";
   import { t } from "../lib/strings";
 
   let {
@@ -40,6 +42,7 @@
   /** Shown once training is over, until the photographer closes the dialog. */
   let done = $state<Finished | null>(null);
   let background = $state(false);
+  let after = $state<Maturity | null>(null);
   let dialog: HTMLDialogElement;
 
   const profile = $derived(profiles.find((p) => p.profile_id === profileId));
@@ -74,6 +77,7 @@
         background = true;
       } else {
         const now = (await api.profiles()).find((p) => p.profile_id === profile.profile_id);
+        after = now?.maturity ?? null;
         done = { profileName: now?.name ?? profile.name, version: now?.version ?? profile.version + 1, learned: plan.learns };
       }
     } catch (e) {
@@ -93,6 +97,7 @@
       <h2>{t.finish.doneTitle(done.profileName)}</h2>
       <p class="lead">{t.finish.doneText(done.learned, done.version)}</p>
     </div>
+    {#if after}<div class="mbar"><MaturityBar maturity={after} /></div>{/if}
     <div class="buttons">
       <button class="primary" onclick={() => ondone(done)}>{t.finish.close}</button>
     </div>
@@ -114,6 +119,8 @@
       {/each}
     </select>
   </label>
+
+  {#if profile?.maturity}<div class="mbar"><MaturityBar maturity={profile.maturity} /></div>{/if}
 
   <h3>{t.finish.learns}</h3>
   {#if plan}
@@ -169,6 +176,7 @@
   .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
   .primary:disabled, .ghost:disabled { opacity: 0.45; cursor: default; }
   .error { color: var(--bad); font-size: 13px; }
+  .mbar { margin-top: 16px; }
   .done { display: grid; justify-items: center; text-align: center; gap: 4px; padding: 8px 0 0; }
   .check {
     display: grid;

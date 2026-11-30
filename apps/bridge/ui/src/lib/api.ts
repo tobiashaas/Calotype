@@ -31,6 +31,21 @@ export interface Profile {
   version: number;
   failure_reason: string | null;
   accepted_marker: Marker | null;
+  /** Photos the profile learned from (local engine; absent on the server engine). */
+  learned_photos?: number | null;
+  maturity?: Maturity | null;
+}
+
+/** How far a Profile has learned its look — stages measured by the Bridge (maturity.rs). */
+export interface Maturity {
+  stage: "learning" | "usable" | "good" | "mature";
+  learned: number;
+  next_at: number | null;
+  next_stage: Maturity["stage"] | null;
+  /** [photo count, stage] where the stages between the first and the last begin. */
+  marks: [number, Maturity["stage"]][];
+  mature_at: number;
+  retrain_every: number;
 }
 
 /** A folder of the open catalog (plugin command `folders`). */
