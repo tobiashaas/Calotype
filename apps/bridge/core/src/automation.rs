@@ -61,6 +61,8 @@ pub struct Command {
     pub status: String,
     pub ok: Option<bool>,
     pub result: Option<Value>,
+    /// While running: what the plugin last reported (`done`, `total`, `caption`).
+    pub progress: Option<Value>,
     pub created_at: i64,
     pub finished_at: Option<i64>,
 }
@@ -110,6 +112,7 @@ impl AutomationQueue {
             status: "pending".into(),
             ok: None,
             result: None,
+            progress: None,
             created_at: now(),
             finished_at: None,
         };
@@ -135,6 +138,16 @@ impl AutomationQueue {
         cmd.ok = Some(ok);
         cmd.result = Some(result);
         cmd.finished_at = Some(now());
+        Some(cmd.clone())
+    }
+
+    /// The plugin's progress on a running command (shown by the window).
+    pub fn set_progress(&self, id: u64, progress: Value) -> Option<Command> {
+        let mut inner = self.lock();
+        let cmd = inner.commands.get_mut(&id)?;
+        if cmd.status == "running" {
+            cmd.progress = Some(progress);
+        }
         Some(cmd.clone())
     }
 
@@ -205,7 +218,19 @@ mod tests {
         let b = q.enqueue("list_photos", json!({"limit": 5}), true).unwrap();
         assert_eq!(q.next().unwrap().id, a.id);
         assert_eq!(q.get(a.id).unwrap().status, "running");
+        q.set_progress(a.id, json!({"done": 1, "total": 4}))
+            .unwrap();
+        assert_eq!(
+            q.get(a.id).unwrap().progress,
+            Some(json!({"done": 1, "total": 4}))
+        );
         q.finish(a.id, true, json!({"lr": "15.1"})).unwrap();
+        q.set_progress(a.id, json!({"done": 9})).unwrap();
+        assert_eq!(
+            q.get(a.id).unwrap().progress,
+            Some(json!({"done": 1, "total": 4})),
+            "not after done"
+        );
         assert_eq!(q.get(a.id).unwrap().result, Some(json!({"lr": "15.1"})));
         assert_eq!(q.next().unwrap().id, b.id);
         assert!(q.next().is_none());

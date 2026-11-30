@@ -230,3 +230,42 @@ async fn a_batch_of_thumbnails_fits_through_the_channel() {
     .await;
     assert_eq!(code, StatusCode::OK);
 }
+
+fn photo(uuid: &str) -> Value {
+    serde_json::json!({
+        "schema_version": "bridge-photo-v1", "lr_catalog_uuid": uuid, "file_path": format!("D:/{uuid}.cr3"),
+        "exif_snapshot": {}, "lr_develop_settings": { "Exposure2012": 0.2 }, "lr_metadata": {},
+    })
+}
+
+#[tokio::test]
+async fn photos_register_in_batches() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(dir.path());
+    let batch = serde_json::json!({
+        "schema_version": "bridge-photo-batch-v1",
+        "photos": [photo("a"), photo("b"), photo("c")],
+    });
+    let (code, r) = send(&st, "POST", "/v1/photos/batch", Some(batch)).await;
+    assert_eq!(code, StatusCode::ACCEPTED);
+    assert_eq!(r["photos"].as_array().unwrap().len(), 3);
+    assert_eq!(r["photos"][1]["lr_catalog_uuid"], "b");
+    assert_eq!(
+        send(&st, "GET", "/v1/photos/c", None).await.0,
+        StatusCode::OK
+    );
+
+    // One invalid photo refuses the whole batch, before anything is stored.
+    let mut bad = photo("e");
+    bad["file_path"] = "".into();
+    let batch = serde_json::json!({
+        "schema_version": "bridge-photo-batch-v1", "photos": [photo("d"), bad],
+    });
+    let (code, r) = send(&st, "POST", "/v1/photos/batch", Some(batch)).await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(r["error"].as_str().unwrap().contains("photo 1"));
+    assert_eq!(
+        send(&st, "GET", "/v1/photos/d", None).await.0,
+        StatusCode::NOT_FOUND
+    );
+}

@@ -26,6 +26,7 @@
 "$$$/Calotype/Job/Queued=Warten auf den Server"
 "$$$/Calotype/Job/Running=Der Server arbeitet daran"
 "$$$/Calotype/Job/Handing=Foto ^1 von ^2 wird an die Bridge übergeben"
+"$$$/Calotype/Job/Reading=Lese Foto ^1 von ^2"
 "$$$/Calotype/Job/Status=^1: ^2 …"
 "$$$/Calotype/Job/WaitingBridge=^1: Warten auf die Bridge …"
 "$$$/Calotype/Train/Intro=Calotype lernt deinen Look aus den ^1 ausgewählten Fotos.^nIhre aktuellen Entwicklungseinstellungen sind das Ziel – wähle also fertig bearbeitete Fotos."

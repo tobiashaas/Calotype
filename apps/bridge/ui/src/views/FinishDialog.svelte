@@ -2,7 +2,8 @@
   // Finish a Shoot: a Profile learns from its finished photos (retrain, its earlier photos
   // stay). The counts explain what it learns from; the decision which photos teach stays with
   // the engine (no-self-learning guard) and the plugin (accepted marker).
-  import { api, carriesMarker, type PhotoState, type Profile, type ShootPhoto } from "../lib/api";
+  import { api, carriesMarker, type PhotoState, type Profile, type Progress, type ShootPhoto } from "../lib/api";
+  import ProgressBar from "../lib/ProgressBar.svelte";
   import { t } from "../lib/strings";
 
   let {
@@ -36,6 +37,7 @@
 
   let profileId = $state(usual());
   let busy = $state(false);
+  let progress = $state<Progress | null>(null);
   let error = $state<string | null>(null);
   let dialog: HTMLDialogElement;
 
@@ -63,7 +65,8 @@
     busy = true;
     error = null;
     try {
-      const r = await api.train(profile, fitting.map((p) => p.uuid));
+      progress = null;
+      const r = await api.train(profile, fitting.map((p) => p.uuid), (p) => (progress = p));
       if (r.ok === false && !r.canceled) throw new Error(r.text || r.title || "training failed");
       ondone([r.title, r.text].filter(Boolean).join(" — "));
     } catch (e) {
@@ -98,7 +101,7 @@
   </ul>
 
   {#if learnable < 3}<p class="error">{t.finish.tooFew}</p>{/if}
-  {#if busy}<p class="busy" role="status">{t.finish.learning(profile?.name ?? "")}</p>{/if}
+  {#if busy}<ProgressBar label={t.finish.learning(profile?.name ?? "")} {progress} />{/if}
   {#if error}<p class="error" role="alert">{t.error}: {error}</p>{/if}
 
   <div class="buttons">
@@ -137,6 +140,5 @@
   .ghost { background: transparent; color: var(--text-dim); }
   .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
   .primary:disabled, .ghost:disabled { opacity: 0.45; cursor: default; }
-  .busy { color: var(--warn); font-size: 13px; }
   .error { color: var(--bad); font-size: 13px; }
 </style>

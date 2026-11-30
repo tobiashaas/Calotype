@@ -8,12 +8,14 @@ run only when the channel says tests are on ("automation": true). ]]
 
 local LrApplication = import "LrApplication"
 local LrApplicationView = import "LrApplicationView"
+local LrDate = import "LrDate"
 local LrDevelopController = import "LrDevelopController"
 local LrProgressScope = import "LrProgressScope"
 local LrStringUtils = import "LrStringUtils"
 local LrTasks = import "LrTasks"
 
 local Actions = require "Actions"
+local BridgeClient = require "BridgeClient"
 local Fresh = require "Fresh"
 local LookPresets = require "LookPresets"
 local Json = require "Json"
@@ -44,8 +46,45 @@ local function photosByUuid(catalog, uuids)
   return photos, missing
 end
 
+--- The channel command being run (its id), so its progress reaches the window.
+local running = nil
+local PROGRESS_EVERY = 1 -- seconds between progress reports to the Bridge
+
 local function progressScope(title)
-  return LrProgressScope { title = "Calotype (automation): " .. title }
+  local scope = LrProgressScope { title = "Calotype: " .. title }
+  local id = running
+  if not id then return scope end
+  -- Lightroom's own progress bar, mirrored to the Bridge for the window (throttled).
+  local state, last = Json.object({}), 0
+  local function report(force)
+    local now = LrDate.currentTime()
+    if not force and now - last < PROGRESS_EVERY then return end
+    last = now
+    BridgeClient.pluginProgress(id, state)
+  end
+  return setmetatable({
+    setCaption = function(_, caption)
+      scope:setCaption(caption)
+      state.caption = caption
+      report(false)
+    end,
+    setPortionComplete = function(_, done, total)
+      scope:setPortionComplete(done, total)
+      state.done, state.total = done, total
+      report(false)
+    end,
+    setIndeterminate = function(_)
+      scope:setIndeterminate()
+      state.done, state.total = nil, nil
+      report(true)
+    end,
+  }, {
+    __index = function(_, key)
+      local value = scope[key]
+      if type(value) == "function" then return function(_, ...) return value(scope, ...) end end
+      return value
+    end,
+  })
 end
 
 -- Result tables of Actions contain only plain values; copy what a test needs.
@@ -590,7 +629,9 @@ function Commands.run(catalog, command, channel)
     return false, Json.object({ error = "unknown command " .. tostring(name) })
   end
   local args = type(command.args) == "table" and command.args or {}
+  running = channel and command.id or nil
   local ok, result = pcall(handler, catalog, args)
+  running = nil
   if not ok then return false, Json.object({ error = tostring(result) }) end
   return true, result
 end

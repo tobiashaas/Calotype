@@ -4,8 +4,9 @@
   // and applying a Profile. Everything goes through the plugin channel or the Bridge.
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
-  import { api, carriesMarker, type Folder, type PhotoState, type Profile, type ShootPhoto } from "../lib/api";
+  import { api, carriesMarker, type Folder, type PhotoState, type Profile, type Progress, type ShootPhoto } from "../lib/api";
   import FinishDialog from "./FinishDialog.svelte";
+  import ProgressBar from "../lib/ProgressBar.svelte";
   import { t } from "../lib/strings";
 
   let { folder, onback }: { folder: Folder; onback: () => void } = $props();
@@ -24,6 +25,7 @@
   let anchor: number | null = null;
   let error = $state<string | null>(null);
   let busy = $state<string | null>(null);
+  let progress = $state<Progress | null>(null);
   let notice = $state<string | null>(null);
 
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -152,7 +154,8 @@
     busy = t.shoot.applying(profile.name);
     notice = null;
     try {
-      const r = await api.apply(profile.profile_id, uuids);
+      progress = null;
+      const r = await api.apply(profile.profile_id, uuids, (p) => (progress = p));
       notice = [r.title, r.text].filter(Boolean).join(" — ");
       for (const u of uuids) delete thumbs[u];
       selected = new Set();
@@ -217,7 +220,7 @@
         </button>
       </div>
     </div>
-    {#if busy}<p class="busy" role="status">{busy}</p>{/if}
+    {#if busy}<ProgressBar label={busy} {progress} />{/if}
     {#if notice}<p class="notice" role="status">{notice}</p>{/if}
     <p class="hint">{t.shoot.hint}</p>
 
@@ -297,7 +300,7 @@
   .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
   .primary:disabled { opacity: 0.45; cursor: default; }
   .hint { margin: 10px 0 14px; color: var(--text-faint); font-size: 12px; }
-  .busy, .notice {
+  .notice {
     margin: 12px 0 0;
     padding: 10px 14px;
     border-radius: var(--radius-sm);
@@ -305,7 +308,6 @@
     border: 1px solid var(--line);
     font-size: 13px;
   }
-  .busy { color: var(--warn); }
   .grid {
     list-style: none;
     margin: 0;

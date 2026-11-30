@@ -30,6 +30,7 @@ type Shared = Arc<AppState>;
 pub fn router(state: Shared) -> Router {
     let v1 = Router::new()
         .route("/v1/photos", post(register_photo))
+        .route("/v1/photos/batch", post(register_photos))
         .route("/v1/photos/states", post(photo_states))
         .route("/v1/photos/{uuid}", get(photo_state))
         .route("/v1/jobs/train", post(queue_train))
@@ -53,6 +54,7 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/plugin/next", get(plugin_next))
         .route("/v1/plugin/commands", post(plugin_enqueue))
         .route("/v1/plugin/commands/{id}", get(plugin_get))
+        .route("/v1/plugin/commands/{id}/progress", post(plugin_progress))
         .route(
             "/v1/plugin/commands/{id}/result",
             // Thumbnails come back as base64 JPEGs: far beyond axum's 2 MB default.
@@ -172,33 +174,90 @@ struct PhotoReq {
 }
 
 async fn register_photo(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
-    let req: PhotoReq = match parse(body) {
+    let req = match checked_photo(body) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    if let Err(resp) = expect_schema(&req.schema_version, "bridge-photo-v1") {
-        return resp;
+    match store_photo(&state, req) {
+        Ok(row) => (StatusCode::ACCEPTED, Json(row)).into_response(),
+        Err(e) => internal(e),
     }
+}
+
+/// A photo registration, validated (`bridge-photo-v1`, uuid and path present).
+fn checked_photo(body: Value) -> Result<PhotoReq, Response> {
+    let req: PhotoReq = parse(body)?;
+    expect_schema(&req.schema_version, "bridge-photo-v1")?;
     if req.lr_catalog_uuid.trim().is_empty() || req.file_path.trim().is_empty() {
-        return error(
+        return Err(error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "lr_catalog_uuid and file_path are required",
-        );
+        ));
     }
+    Ok(req)
+}
+
+fn store_photo(state: &AppState, req: PhotoReq) -> anyhow::Result<crate::db::PhotoRow> {
     let mut extra = req.extra;
     extra.retain(|_, v| !v.is_null());
-    let row = state.db().upsert_photo(
+    state.db().upsert_photo(
         &req.lr_catalog_uuid,
         &req.file_path,
         &Value::Object(req.exif_snapshot),
         &Value::Object(req.lr_develop_settings),
         &Value::Object(req.lr_metadata),
         &Value::Object(extra),
-    );
-    match row {
-        Ok(row) => (StatusCode::ACCEPTED, Json(row)).into_response(),
-        Err(e) => internal(e),
+    )
+}
+
+/// Most photos one batch may carry.
+pub const PHOTO_BATCH_MAX: usize = 500;
+
+#[derive(Deserialize)]
+struct PhotoBatchReq {
+    schema_version: String,
+    photos: Vec<Value>,
+}
+
+/// Many photos in one call (`bridge-photo-batch-v1`): a Shoot of 2,000 photos took 2,000 calls
+/// through Lightroom's HTTP layer. All are checked first — one invalid photo refuses the batch,
+/// naming its index — then stored.
+async fn register_photos(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let req: PhotoBatchReq = match parse(body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = expect_schema(&req.schema_version, "bridge-photo-batch-v1") {
+        return resp;
     }
+    if req.photos.len() > PHOTO_BATCH_MAX {
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("at most {PHOTO_BATCH_MAX} photos per batch"),
+        );
+    }
+    let mut checked = Vec::with_capacity(req.photos.len());
+    for (i, photo) in req.photos.into_iter().enumerate() {
+        match checked_photo(photo) {
+            Ok(p) => checked.push(p),
+            Err(_) => {
+                return error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    format!("photo {i} is not a valid bridge-photo-v1"),
+                )
+            }
+        }
+    }
+    let mut stored = Vec::with_capacity(checked.len());
+    for p in checked {
+        match store_photo(&state, p) {
+            Ok(row) => {
+                stored.push(json!({ "lr_catalog_uuid": row.lr_catalog_uuid, "status": row.status }))
+            }
+            Err(e) => return internal(e),
+        }
+    }
+    (StatusCode::ACCEPTED, Json(json!({ "photos": stored }))).into_response()
 }
 
 async fn photo_state(State(state): State<Shared>, Path(uuid): Path<String>) -> Response {
@@ -538,6 +597,24 @@ async fn plugin_enqueue(State(state): State<Shared>, Json(body): Json<Value>) ->
     {
         Ok(cmd) => (StatusCode::ACCEPTED, Json(cmd)).into_response(),
         Err(msg) => error(StatusCode::UNPROCESSABLE_ENTITY, msg),
+    }
+}
+
+/// The plugin reports how far a running command is (at most once a second).
+async fn plugin_progress(
+    State(state): State<Shared>,
+    Path(id): Path<u64>,
+    Json(body): Json<Value>,
+) -> Response {
+    if !body.is_object() {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "progress must be an object",
+        );
+    }
+    match state.automation.set_progress(id, body) {
+        Some(_) => StatusCode::NO_CONTENT.into_response(),
+        None => error(StatusCode::NOT_FOUND, "unknown command"),
     }
 }
 

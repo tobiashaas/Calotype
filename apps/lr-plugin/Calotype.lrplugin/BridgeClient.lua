@@ -103,7 +103,7 @@ local function request(method, path, body)
   if status == 401 then
     return nil, LOC "$$$/Calotype/Bridge/TokenMismatch=The Bridge rejected the plugin (token mismatch). Restart Lightroom and the Bridge."
   end
-  return nil, LOC("$$$/Calotype/Bridge/Error=Bridge error ^1: ^2", tostring(status), tostring(message))
+  return nil, LOC("$$$/Calotype/Bridge/Error=Bridge error ^1: ^2", tostring(status), tostring(message)), status
 end
 
 function BridgeClient.health()
@@ -112,6 +112,12 @@ end
 
 function BridgeClient.registerPhoto(body)
   return request("POST", "/v1/photos", body)
+end
+
+--- Many photos in one call (bridge-photo-batch-v1). Returns data, or nil, error, HTTP status
+--- (404 from a Bridge older than the batch route).
+function BridgeClient.registerPhotos(bodies)
+  return request("POST", "/v1/photos/batch", { schema_version = "bridge-photo-batch-v1", photos = bodies })
 end
 
 function BridgeClient.photo(uuid)
@@ -153,6 +159,11 @@ end
 --- The next command for Lightroom (from the window or a test), or BridgeClient.NO_CONTENT.
 function BridgeClient.pluginNext()
   return request("GET", "/v1/plugin/next")
+end
+
+--- How far a running command is ({ done, total, caption }), for the window.
+function BridgeClient.pluginProgress(id, progress)
+  return request("POST", "/v1/plugin/commands/" .. tostring(id) .. "/progress", progress)
 end
 
 function BridgeClient.pluginResult(id, ok, result)

@@ -79,9 +79,17 @@ export interface ApplyResult {
   canceled?: boolean;
 }
 
+/** How far a running plugin command is, as Lightroom's own progress bar shows it. */
+export interface Progress {
+  done?: number;
+  total?: number;
+  caption?: string;
+}
+
 interface PluginCommand<T> {
   id: number;
   status: "pending" | "running" | "done";
+  progress: Progress | null;
   ok: boolean | null;
   result: T | { error: string } | null;
 }
@@ -121,12 +129,18 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** A command for Lightroom through the plugin channel; waits for the plugin's answer. */
-async function plugin<T>(command: string, args: object = {}, timeoutMs = 60_000): Promise<T> {
+async function plugin<T>(
+  command: string,
+  args: object = {},
+  timeoutMs = 60_000,
+  onProgress?: (p: Progress) => void,
+): Promise<T> {
   const sent = await call<PluginCommand<T>>("POST", "/v1/plugin/commands", { command, args });
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     await sleep(250);
     const cmd = await call<PluginCommand<T>>("GET", `/v1/plugin/commands/${sent.id}`);
+    if (cmd.progress && onProgress) onProgress(cmd.progress);
     if (cmd.status === "done") {
       if (!cmd.ok) throw new ApiError(500, (cmd.result as { error: string } | null)?.error ?? "failed in Lightroom");
       return cmd.result as T;
@@ -142,14 +156,15 @@ export const api = {
   thumbnails: (uuids: string[], size: number) =>
     plugin<{ thumbnails: Record<string, string> }>("thumbnails", { uuids, size }, 120_000),
   selectInLightroom: (uuids: string[]) => plugin<{ selected: number }>("select", { uuids }),
-  apply: (profileId: string, uuids: string[]) =>
-    plugin<ApplyResult>("apply", { profile: profileId, uuids }, 3_600_000),
+  apply: (profileId: string, uuids: string[], onProgress?: (p: Progress) => void) =>
+    plugin<ApplyResult>("apply", { profile: profileId, uuids }, 3_600_000, onProgress),
   /** Retrain a profile with these photos (its earlier photos stay), as Lightroom's train menu. */
-  train: (profile: Profile, uuids: string[]) =>
+  train: (profile: Profile, uuids: string[], onProgress?: (p: Progress) => void) =>
     plugin<ApplyResult>(
       "train",
       { profile_id: profile.profile_id, name: profile.name, uuids, marker: profile.accepted_marker ?? undefined },
       3_600_000,
+      onProgress,
     ),
   photoStates: (photos: ShootPhoto[]) =>
     call<{ states: Record<string, PhotoState>; profiles: Record<string, string> }>("POST", "/v1/photos/states", {

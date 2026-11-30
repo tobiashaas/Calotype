@@ -134,6 +134,63 @@ paths:
               schema: { $ref: "#/components/schemas/JobState" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { description: Unknown job }
+  /v1/photos/batch:
+    post:
+      operationId: registerPhotos
+      summary: Register many photos in one call (bridge-photo-batch-v1, at most 500)
+      description: >-
+        Each photo as in `POST /v1/photos`. All are checked first: one invalid photo refuses the
+        batch (422 naming its index) before any is stored.
+      security: [{ token: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [schema_version, photos]
+              properties:
+                schema_version: { type: string, enum: [bridge-photo-batch-v1] }
+                photos: { type: array, maxItems: 500, items: { type: object, additionalProperties: true } }
+      responses:
+        "202":
+          description: Stored; per photo its uuid and queue state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  photos:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        lr_catalog_uuid: { type: string }
+                        status: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { description: More than 500 photos }
+        "422": { description: A photo is not a valid bridge-photo-v1 }
+  /v1/plugin/commands/{id}/progress:
+    post:
+      operationId: postPluginCommandProgress
+      summary: The plugin reports how far a running command is (at most once a second)
+      security: [{ token: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                done: { type: number }
+                total: { type: number }
+                caption: { type: string }
+      responses:
+        "204": { description: Stored (ignored once the command is done) }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: Unknown command }
   /v1/plugin/next:
     get:
       operationId: pluginNextCommand
@@ -332,6 +389,10 @@ components:
         result: { nullable: true, description: "The plugin's answer (folders: { catalog, folders: [{ id, parent, depth, name, path, photos }] })" }
         created_at: { type: integer }
         finished_at: { type: integer, nullable: true }
+        progress:
+          type: object
+          nullable: true
+          description: While running, what the plugin last reported (done, total, caption)
     BridgePhotoV1:
       type: object
       additionalProperties: true
