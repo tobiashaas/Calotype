@@ -3,6 +3,7 @@
   // stay). The dialog shows the Bridge's learning plan — the same rule training uses — and
   // decides nothing itself.
   import { api, type LearningPlan, type Profile, type Progress, type ShootPhoto } from "../lib/api";
+  import type { Finished } from "../lib/finished.svelte";
   import ProgressBar from "../lib/ProgressBar.svelte";
   import { t } from "../lib/strings";
 
@@ -17,7 +18,8 @@
     photos: ShootPhoto[];
     profiles: Profile[];
     onclose: () => void;
-    ondone: (message: string) => void;
+    /** Training finished (the dialog showed it); null when it continues in the background. */
+    ondone: (done: Finished | null) => void;
   } = $props();
 
   /** The profile applied most often in this Shoot, else the first ready one. */
@@ -35,6 +37,9 @@
   let busy = $state(false);
   let progress = $state<Progress | null>(null);
   let error = $state<string | null>(null);
+  /** Shown once training is over, until the photographer closes the dialog. */
+  let done = $state<Finished | null>(null);
+  let background = $state(false);
   let dialog: HTMLDialogElement;
 
   const profile = $derived(profiles.find((p) => p.profile_id === profileId));
@@ -65,15 +70,39 @@
       const uuids = plan.photos.filter((p) => p.skip !== "other_format").map((p) => p.uuid);
       const r = await api.train(profile, uuids, (p) => (progress = p));
       if (r.ok === false && !r.canceled) throw new Error(r.text || r.title || "training failed");
-      ondone([r.title, r.text].filter(Boolean).join(" — "));
+      if (r.canceled) {
+        background = true;
+      } else {
+        const now = (await api.profiles()).find((p) => p.profile_id === profile.profile_id);
+        done = { profileName: now?.name ?? profile.name, version: now?.version ?? profile.version + 1, learned: plan.learns };
+      }
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
+    } finally {
       busy = false;
     }
   }
+
+  const over = $derived(done !== null || background);
 </script>
 
-<dialog bind:this={dialog} oncancel={(e) => { e.preventDefault(); if (!busy) onclose(); }}>
+<dialog bind:this={dialog} oncancel={(e) => { e.preventDefault(); if (over) ondone(done); else if (!busy) onclose(); }}>
+  {#if done}
+    <div class="done" role="status">
+      <span class="check" aria-hidden="true">✓</span>
+      <h2>{t.finish.doneTitle(done.profileName)}</h2>
+      <p class="lead">{t.finish.doneText(done.learned, done.version)}</p>
+    </div>
+    <div class="buttons">
+      <button class="primary" onclick={() => ondone(done)}>{t.finish.close}</button>
+    </div>
+  {:else if background}
+    <h2>{t.finish.title}</h2>
+    <p class="lead" role="status">{t.finish.background}</p>
+    <div class="buttons">
+      <button class="primary" onclick={() => ondone(null)}>{t.finish.close}</button>
+    </div>
+  {:else}
   <h2>{t.finish.title}</h2>
   <p class="lead">{t.finish.lead}</p>
 
@@ -106,6 +135,7 @@
     <button class="ghost" onclick={onclose} disabled={busy}>{t.finish.cancel}</button>
     <button class="primary" onclick={start} disabled={busy || !profile || !plan || plan.learns < 3}>{t.finish.start}</button>
   </div>
+  {/if}
 </dialog>
 
 <style>
@@ -139,4 +169,17 @@
   .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
   .primary:disabled, .ghost:disabled { opacity: 0.45; cursor: default; }
   .error { color: var(--bad); font-size: 13px; }
+  .done { display: grid; justify-items: center; text-align: center; gap: 4px; padding: 8px 0 0; }
+  .check {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    margin-bottom: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: 22px;
+    font-weight: 700;
+  }
 </style>

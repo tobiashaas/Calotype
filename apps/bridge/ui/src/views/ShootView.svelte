@@ -6,6 +6,7 @@
   import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
   import { api, type Folder, type Profile, type Progress, type ShootPhoto } from "../lib/api";
   import FinishDialog from "./FinishDialog.svelte";
+  import { finishedShoots, type Finished } from "../lib/finished.svelte";
   import ProgressBar from "../lib/ProgressBar.svelte";
   import { t } from "../lib/strings";
 
@@ -62,9 +63,11 @@
     loadProfiles();
   });
 
-  async function finished(text: string) {
+  const finishedHere = $derived(finishedShoots[folder.path]);
+
+  async function finished(done: Finished | null) {
     finishing = false;
-    notice = text;
+    if (done) finishedShoots[folder.path] = done;
     await loadProfiles();
     await load();
   }
@@ -165,7 +168,15 @@
     <nav class="tabs" aria-label="Shoot">
       <span class="tab active">{t.shoot.tabs.photos}</span>
     </nav>
-    {#if photos && photos.length > 0 && profiles.length > 0}
+    {#if finishedHere}
+      <span class="finished" title={t.shoot.finishedBy(finishedHere.profileName, finishedHere.version)}>
+        ✓ {t.shoot.finished}
+        <small>{t.shoot.finishedBy(finishedHere.profileName, finishedHere.version)}</small>
+      </span>
+      {#if photos && photos.length > 0 && profiles.length > 0}
+        <button class="ghost" onclick={() => (finishing = true)} disabled={!!busy}>{t.shoot.again}</button>
+      {/if}
+    {:else if photos && photos.length > 0 && profiles.length > 0}
       <button class="finish" onclick={() => (finishing = true)} disabled={!!busy}>{t.shoot.finish}</button>
     {/if}
   </div>
@@ -266,6 +277,17 @@
   }
   .finish:hover:not(:disabled) { background: var(--accent); color: var(--accent-ink); }
   .finish:disabled { opacity: 0.45; cursor: default; }
+  .finished {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 6px 14px;
+    border-radius: var(--radius-sm);
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 600;
+  }
+  .finished small { font-weight: 400; opacity: 0.8; font-size: 12px; }
   .tab { padding: 4px 12px; border-radius: 999px; color: var(--text-dim); }
   .tab.active { background: var(--surface-2); color: var(--text); }
   .tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }

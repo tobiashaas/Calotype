@@ -61,6 +61,9 @@ export const t = {
     hint: "Klick wählt aus, Strg/Umschalt erweitert, Doppelklick zeigt das Foto in Lightroom.",
     empty: "Dieser Ordner hat keine Fotos.",
     finish: "Abschließen und lernen",
+    finished: "Abgeschlossen",
+    finishedBy: (name: string, version: number) => `„${name}“ hat gelernt · Version ${version}`,
+    again: "Nochmal lernen",
   },
   finish: {
     title: "Shoot abschließen",
@@ -79,6 +82,11 @@ export const t = {
     start: "Lernen",
     cancel: "Abbrechen",
     learning: (name: string) => `„${name}“ lernt … Lightroom zeigt den Fortschritt.`,
+    doneTitle: (name: string) => `„${name}“ hat gelernt`,
+    doneText: (n: number, version: number) =>
+      `Aus ${n} Fotos dieses Shoots — das Profil ist jetzt Version ${version}. Neue Shoots bekommen ab sofort diesen Stand.`,
+    background: "Das Training läuft im Hintergrund weiter. Das Profil ist fertig, sobald es unter Profile als bereit steht.",
+    close: "Fertig",
   },
   looks: {
     title: "Looks",
