@@ -44,17 +44,21 @@ export interface Folder {
   photos: number;
 }
 
-export type PhotoState = "open" | "applied" | "corrected" | "unknown";
+/** A Photo's state, decided by the Bridge (ADR 013 update): never computed in the window. */
+export type PhotoState = "open" | "applied" | "accepted" | "corrected" | "unsupported";
 
-/** Does a photo carry the photographer's marker for accepted photos (same rule as Markers.lua)? */
-export function carriesMarker(marker: Marker | null | undefined, photo: { label: string | null; rating: number | null }): boolean {
-  if (!marker) return false;
-  if (marker.kind === "label") return !!marker.value && photo.label === marker.value;
-  if (marker.kind === "rating") return typeof photo.rating === "number" && photo.rating >= (marker.min ?? 6);
-  return false;
+/** Why a Photo teaches a Profile nothing (the learning plan). */
+export type Skip = "still_calotypes" | "no_slider" | "other_format" | "not_prepared";
+
+/** What a Profile would learn from a Shoot: the rule training uses. */
+export interface LearningPlan {
+  profile_id: string;
+  photos: { uuid: string; skip: Skip | null }[];
+  learns: number;
+  skipped: Partial<Record<Skip, number>>;
 }
 
-/** A photo of a Shoot (plugin command `folder_photos`). */
+/** A Photo of a Shoot with its state, as the Bridge reads it from the Shoot's Workspace. */
 export interface ShootPhoto {
   uuid: string;
   name: string;
@@ -67,7 +71,9 @@ export interface ShootPhoto {
   label: string | null;
   virtual_copy: boolean;
   captured: number | null;
-  settings: Record<string, unknown>;
+  state: PhotoState;
+  /** The profile of Calotype's latest result for it. */
+  profile_id: string | null;
 }
 
 /** What Lightroom reported after applying (plugin command `apply`). */
@@ -103,6 +109,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** The Bridge's failure code (e.g. lightroom_not_connected), when it sent one. */
+    public code?: string,
   ) {
     super(message);
   }
@@ -121,7 +129,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   const text = await resp.text();
   const data = text ? JSON.parse(text) : null;
   if (!resp.ok) {
-    throw new ApiError(resp.status, data?.detail ?? data?.error ?? `HTTP ${resp.status}`);
+    throw new ApiError(resp.status, data?.detail ?? data?.error ?? `HTTP ${resp.status}`, data?.code);
   }
   return data as T;
 }
@@ -151,8 +159,15 @@ async function plugin<T>(
 
 export const api = {
   folders: () => plugin<{ catalog: string; folders: Folder[] }>("folders"),
-  folderPhotos: (path: string) =>
-    plugin<{ path: string; photos: ShootPhoto[] }>("folder_photos", { path }, 300_000),
+  /** A Shoot's Photos with their state; the Bridge asks the Workspace itself. */
+  shoot: (path: string) =>
+    call<{ path: string; photos: ShootPhoto[] }>("GET", `/v1/shoots/photos?path=${encodeURIComponent(path)}`),
+  /** What a Profile would learn from a Shoot. */
+  learningPlan: (path: string, profileId: string) =>
+    call<LearningPlan>(
+      "GET",
+      `/v1/shoots/plan?path=${encodeURIComponent(path)}&profile_id=${encodeURIComponent(profileId)}`,
+    ),
   thumbnails: (uuids: string[], size: number) =>
     plugin<{ thumbnails: Record<string, string> }>("thumbnails", { uuids, size }, 120_000),
   selectInLightroom: (uuids: string[]) => plugin<{ selected: number }>("select", { uuids }),
@@ -166,12 +181,6 @@ export const api = {
       3_600_000,
       onProgress,
     ),
-  photoStates: (photos: ShootPhoto[]) =>
-    call<{ states: Record<string, PhotoState>; profiles: Record<string, string> }>("POST", "/v1/photos/states", {
-      photos: photos
-        .filter((p) => p.format_type)
-        .map((p) => ({ uuid: p.uuid, format_type: p.format_type, settings: p.settings })),
-    }),
   status: () => call<Status>("GET", "/v1/status"),
   profiles: () => call<Profile[]>("GET", "/v1/profiles"),
   renameProfile: (id: string, name: string) =>

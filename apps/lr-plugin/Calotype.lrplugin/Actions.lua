@@ -9,7 +9,6 @@ local BridgeClient = require "BridgeClient"
 local Fresh = require "Fresh"
 local JobWait = require "JobWait"
 local Log = require "Log"
-local Markers = require "Markers"
 local PhotoData = require "PhotoData"
 local Retouch = require "Retouch"
 
@@ -115,12 +114,8 @@ function Actions.train(photos, choice, progress)
         #reg.uuids), "warning")
   end
 
-  -- Accepted photos: those carrying the photographer's marker. A photo still holding
-  -- Calotype's result is learned only then (the server checks which ones still do).
-  local accepted = nil
-  if choice.marker and choice.marker.kind ~= "none" then
-    accepted = Markers.acceptedUuids(choice.marker, reg.uuids, reg.photosByUuid)
-  end
+  -- Accepted photos: the Bridge decides which carry the marker, from the ratings and labels
+  -- registered with the photos (one rule for the menu and the window, ADR 013 update).
 
   local job, jobErr = BridgeClient.queueTrain {
     schema_version = "bridge-train-v1",
@@ -132,11 +127,10 @@ function Actions.train(photos, choice, progress)
     base_preset = choice.basePreset,
     profile_id = choice.profileId,             -- retrain this profile; only sent when set
     untouched = choice.untouched,              -- a preset's placeholders; only sent when set
-    accepted_marker = choice.marker,           -- kept on the profile; only sent when set
-    accepted_lr_catalog_uuids = accepted,
+    accepted_marker = choice.marker,           -- kept on the profile; the Bridge applies it
   }
   if not job then return result(false, "Calotype", jobErr) end
-  Log.info("train job %s queued with %d photos (%d accepted)", job.job_id, #reg.uuids, accepted and #accepted or 0)
+  Log.info("train job %s queued with %d photos", job.job_id, #reg.uuids)
 
   local final, waitErr = JobWait.waitForJob(job.job_id, progress, LOC "$$$/Calotype/Train/Label=Training")
   if not final then

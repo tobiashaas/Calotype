@@ -167,13 +167,31 @@ async fn the_window_reaches_lightroom_through_the_plugin_channel() {
     );
 }
 
-#[tokio::test]
-async fn a_shoot_s_photos_are_open_applied_or_corrected() {
-    let dir = tempfile::tempdir().unwrap();
+/// A Bridge on the local engine with a ready profile (marker: green label) and Calotype's
+/// results for some photos, and a stand-in plugin answering `folder_photos`.
+fn shoot_fixture(dir: &std::path::Path) -> Arc<AppState> {
     let local = LocalEngine::in_memory(Arc::new(NoFaces)).unwrap();
+    local
+        .store()
+        .import_profile(&calotype_bridge_core::local_store::StoredProfile {
+            id: "profile-1".into(),
+            name: "Wedding".into(),
+            genre: "wedding".into(),
+            format_type: "raw".into(),
+            color_type: "color".into(),
+            status: "ready".into(),
+            version: 1,
+            model: None,
+            base_preset: serde_json::json!({}),
+            retouch: serde_json::json!({}),
+            accepted_marker: Some(serde_json::json!({ "kind": "label", "value": "green" })),
+            failure_reason: None,
+            deleted: false,
+        })
+        .unwrap();
     let applied =
         serde_json::json!({ "Exposure2012": 0.35, "Contrast2012": -20, "WhiteBalance": "As Shot" });
-    for uuid in ["kept", "moved"] {
+    for uuid in ["kept", "kept-green", "moved"] {
         local
             .store()
             .add_result("job-1", uuid, Some("profile-1"), &applied)
@@ -188,25 +206,213 @@ async fn a_shoot_s_photos_are_open_applied_or_corrected() {
         engine: "local".into(),
     };
     let st = Arc::new(AppState::with_engine(
-        dir.path().to_path_buf(),
+        dir.to_path_buf(),
         config,
         Db::open_in_memory().unwrap(),
         Engine::Local(local),
     ));
-    let body = serde_json::json!({ "photos": [
-        { "uuid": "new", "format_type": "raw", "settings": { "Exposure2012": 0 } },
-        { "uuid": "kept", "format_type": "raw",
-          "settings": { "Exposure2012": 0.35, "Contrast2012": -20, "WhiteBalance": "As Shot" } },
-        { "uuid": "moved", "format_type": "raw",
-          "settings": { "Exposure2012": 0.8, "Contrast2012": -20, "WhiteBalance": "As Shot" } },
-    ]});
-    let (code, r) = send(&st, "POST", "/v1/photos/states", Some(body)).await;
-    assert_eq!(code, StatusCode::OK);
-    assert_eq!(r["states"]["new"], "open");
-    assert_eq!(r["states"]["kept"], "applied");
-    assert_eq!(r["states"]["moved"], "corrected");
-    assert_eq!(r["profiles"]["kept"], "profile-1");
-    assert!(r["profiles"].get("new").is_none(), "no result, no profile");
+    st.automation.next(); // the plugin is there
+    let plugin = st.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Some(cmd) = plugin.automation.next() {
+                assert_eq!(cmd.command, "folder_photos");
+                let keys: Vec<&str> = cmd.args["keys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|k| k.as_str())
+                    .collect();
+                assert!(keys.contains(&"Exposure2012") && keys.contains(&"WhiteBalance"));
+                let calotype = serde_json::json!({ "Exposure2012": 0.35, "Contrast2012": -20, "WhiteBalance": "As Shot" });
+                let photos = serde_json::json!([
+                    { "uuid": "new", "name": "1.CR3", "format_type": "raw", "label": "none",
+                      "settings": { "Exposure2012": 0.5 } },
+                    { "uuid": "kept", "name": "2.CR3", "format_type": "raw", "label": "red", "settings": calotype },
+                    { "uuid": "kept-green", "name": "3.CR3", "format_type": "raw", "label": "green", "settings": calotype },
+                    { "uuid": "moved", "name": "4.CR3", "format_type": "raw",
+                      "settings": { "Exposure2012": 0.8, "Contrast2012": -20, "WhiteBalance": "As Shot" } },
+                    { "uuid": "empty", "name": "5.CR3", "format_type": "raw", "settings": {} },
+                    { "uuid": "video", "name": "6.MP4", "settings": {} },
+                ]);
+                plugin
+                    .automation
+                    .finish(cmd.id, true, serde_json::json!({ "photos": photos }));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    });
+    st
+}
+
+#[tokio::test]
+async fn the_bridge_reads_a_shoot_and_tells_each_photo_s_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = shoot_fixture(dir.path());
+    let (code, r) = send(&st, "GET", "/v1/shoots/photos?path=D:/Shoot", None).await;
+    assert_eq!(code, StatusCode::OK, "{r}");
+    let state: std::collections::HashMap<&str, &str> = r["photos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["uuid"].as_str().unwrap(), p["state"].as_str().unwrap()))
+        .collect();
+    assert_eq!(state["new"], "open");
+    assert_eq!(state["kept"], "applied");
+    assert_eq!(
+        state["kept-green"], "accepted",
+        "the profile's marker, decided in Rust"
+    );
+    assert_eq!(state["moved"], "corrected");
+    assert_eq!(state["video"], "unsupported");
+    assert_eq!(
+        r["photos"][0]["label"],
+        Value::Null,
+        "no label instead of none"
+    );
+    assert!(
+        r["photos"][0].get("settings").is_none(),
+        "settings stay in the Bridge"
+    );
+}
+
+#[tokio::test]
+async fn the_learning_plan_says_what_teaches_and_why_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = shoot_fixture(dir.path());
+    let (code, plan) = send(
+        &st,
+        "GET",
+        "/v1/shoots/plan?path=D:/Shoot&profile_id=profile-1",
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{plan}");
+    let skip: std::collections::HashMap<&str, Value> = plan["photos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["uuid"].as_str().unwrap(), p["skip"].clone()))
+        .collect();
+    assert_eq!(skip["new"], Value::Null);
+    assert_eq!(skip["moved"], Value::Null, "a Correction teaches");
+    assert_eq!(skip["kept-green"], Value::Null, "an Accepted photo teaches");
+    assert_eq!(skip["kept"], "still_calotypes");
+    assert_eq!(
+        skip["empty"],
+        Value::Null,
+        "never edited: teaches the defaults, as in Python"
+    );
+    assert_eq!(skip["video"], "other_format");
+    assert_eq!(plan["learns"], 4);
+
+    let (code, r) = send(
+        &st,
+        "GET",
+        "/v1/shoots/plan?path=D:/Shoot&profile_id=nope",
+        None,
+    )
+    .await;
+    assert_eq!(
+        (code, r["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("profile_not_found"))
+    );
+}
+
+#[tokio::test]
+async fn without_lightroom_a_shoot_answers_with_a_code() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(dir.path());
+    let (code, r) = send(&st, "GET", "/v1/shoots/photos?path=D:/Shoot", None).await;
+    assert_eq!(
+        (code, r["code"].as_str()),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some("lightroom_not_connected")
+        )
+    );
+}
+
+#[tokio::test]
+async fn training_takes_the_photos_carrying_the_marker_as_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(dir.path());
+    for (uuid, meta) in [
+        (
+            "g",
+            serde_json::json!({ "color_label": "green", "rating": 2 }),
+        ),
+        (
+            "r",
+            serde_json::json!({ "color_label": "red", "rating": 5 }),
+        ),
+        ("n", serde_json::json!({})),
+    ] {
+        let mut p = photo(uuid);
+        p["lr_metadata"] = meta;
+        assert_eq!(
+            send(&st, "POST", "/v1/photos", Some(p)).await.0,
+            StatusCode::ACCEPTED
+        );
+    }
+    let train = |marker: Value, sent: Value| {
+        serde_json::json!({
+            "schema_version": "bridge-train-v1", "lr_catalog_uuids": ["g", "r", "n"],
+            "profile_name": "P", "accepted_marker": marker, "accepted_lr_catalog_uuids": sent,
+        })
+    };
+    let accepted = |st: &Arc<AppState>, job: &Value| {
+        let row = st
+            .db()
+            .job(job["job_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let mut list: Vec<String> = row.request["accepted_lr_catalog_uuids"]
+            .as_array()
+            .map(|a| a.iter().map(|v| v.as_str().unwrap().to_owned()).collect())
+            .unwrap_or_default();
+        list.sort();
+        list
+    };
+
+    let green = serde_json::json!({ "kind": "label", "value": "green" });
+    let (code, job) = send(
+        &st,
+        "POST",
+        "/v1/jobs/train",
+        Some(train(green, Value::Null)),
+    )
+    .await;
+    assert_eq!(code, StatusCode::ACCEPTED, "{job}");
+    assert_eq!(accepted(&st, &job), vec!["g"]);
+
+    let four = serde_json::json!({ "kind": "rating", "min": 4 });
+    let (_, job) = send(
+        &st,
+        "POST",
+        "/v1/jobs/train",
+        Some(train(four, serde_json::json!(["n"]))),
+    )
+    .await;
+    assert_eq!(
+        accepted(&st, &job),
+        vec!["n", "r"],
+        "an older plugin's list joins"
+    );
+
+    let broken = serde_json::json!({ "kind": "rating" });
+    let (code, r) = send(
+        &st,
+        "POST",
+        "/v1/jobs/train",
+        Some(train(broken, Value::Null)),
+    )
+    .await;
+    assert_eq!(
+        code,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "rating without min: {r}"
+    );
 }
 
 #[tokio::test]

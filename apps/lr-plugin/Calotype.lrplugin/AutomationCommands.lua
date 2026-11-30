@@ -541,11 +541,6 @@ function Commands.folders(catalog)
   return Json.object({ catalog = catalog:getPath(), folders = out })
 end
 
---- Develop keys a photo's state is read from (the sliders Calotype sets + white balance).
-local STATE_KEYS = { "Exposure2012", "Contrast2012", "Highlights2012", "Shadows2012", "Whites2012",
-  "Blacks2012", "Temperature", "Tint", "IncrementalTemperature", "IncrementalTint", "Vibrance",
-  "Saturation", "WhiteBalance" }
-
 local function findFolder(catalog, path)
   local function walk(folders)
     for _, folder in ipairs(folders) do
@@ -558,11 +553,13 @@ local function findFolder(catalog, path)
 end
 
 --- A Shoot's photos (the folder's own, not its subfolders'), in capture order: uuid, file
---- name, format, rating, pick, colour label, capture time and the develop keys its state is
---- read from.
+--- name, format, rating, pick, colour label, capture time and the develop keys args.keys names
+--- (the Bridge asks with the keys a photo's state is read from).
 function Commands.folder_photos(catalog, args)
   local folder = findFolder(catalog, args.path)
   if not folder then error("no folder " .. tostring(args.path)) end
+  -- The Bridge names the develop keys a photo's state is read from (Rust owns the list).
+  local keys = type(args.keys) == "table" and args.keys or {}
   local photos = folder:getPhotos(false)
   local raw = catalog:batchGetRawMetadata(photos, { "uuid", "fileFormat", "rating", "pickStatus",
     "dateTimeOriginal", "isVirtualCopy", "colorNameForLabel" })
@@ -572,7 +569,7 @@ function Commands.folder_photos(catalog, args)
     local m, f = raw[photo] or {}, names[photo] or {}
     local all = photo:getDevelopSettings() or {}
     local settings = Json.object({})
-    for _, k in ipairs(STATE_KEYS) do settings[k] = all[k] end
+    for _, k in ipairs(keys) do settings[k] = all[k] end
     out[#out + 1] = Json.object({
       uuid = m.uuid, name = f.fileName, copy_name = f.copyName, file_format = m.fileFormat,
       format_type = PhotoData.formatType(m.fileFormat), rating = m.rating, pick_status = m.pickStatus,

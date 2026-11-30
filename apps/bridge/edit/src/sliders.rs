@@ -14,7 +14,7 @@ use crate::Settings;
 /// Internal slider values by name.
 pub type Sliders = BTreeMap<String, f64>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub enum FormatType {
     #[serde(rename = "raw")]
     Raw,

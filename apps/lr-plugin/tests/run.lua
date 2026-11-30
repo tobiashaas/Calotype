@@ -539,13 +539,14 @@ test("plugin channel: a Shoot's photos with their state keys, and Lightroom's th
     return out
   end
 
-  local ok, r = Commands.run(catalog, { command = "folder_photos", args = { path = "D:/Shoot" } }, { tests = false })
+  local ok, r = Commands.run(catalog, { command = "folder_photos",
+    args = { path = "D:/Shoot", keys = { "Exposure2012", "Temperature" } } }, { tests = false })
   eq(ok, true, "folder_photos is a window command: " .. tostring(r and r.error))
   eq(#r.photos, 2, "both photos")
   eq(r.photos[1].uuid, "a", "capture order")
   eq(r.photos[1].format_type, "raw", "format type")
   eq(r.photos[1].settings.Exposure2012, 0.3, "state key")
-  eq(r.photos[1].settings.Clarity2012, nil, "only the state keys")
+  eq(r.photos[1].settings.Clarity2012, nil, "only the keys the Bridge asked for")
   eq(r.photos[1].label, "none", "colour label (for the accepted marker)")
   ok, r = Commands.run(catalog, { command = "folder_photos", args = { path = "D:/Nope" } }, { tests = false })
   eq(ok, false, "unknown folder is an error")
@@ -1091,17 +1092,9 @@ test("markers: the photographer's choice, read from each photo's label or stars"
   eq(Markers.toValue(nil), "none", "a profile without marker")
   eq(Markers.toValue(Json.null), "none", "null from the server")
 
-  local green, red, rated = markedPhoto("g", "green", 2), markedPhoto("r", "red", 5), markedPhoto("n", "none", 4)
-  eq(Markers.isAccepted({ kind = "label", value = "green" }, green), true, "green label")
-  eq(Markers.isAccepted({ kind = "label", value = "green" }, red), false, "other label")
-  eq(Markers.isAccepted({ kind = "rating", min = 4 }, rated), true, "four stars")
-  eq(Markers.isAccepted({ kind = "rating", min = 4 }, green), false, "two stars")
-  eq(Markers.isAccepted({ kind = "none" }, red), false, "no marker, nothing accepted")
-  local uuids = Markers.acceptedUuids({ kind = "rating", min = 4 }, { "g", "r", "n" }, { g = green, r = red, n = rated })
-  eq(table.concat(uuids, ","), "r,n", "in order")
 end)
 
-test("keep training: profile, marker and accepted photos reach the Bridge", function()
+test("keep training: profile and marker reach the Bridge, which decides the accepted photos", function()
   local Commands = require "AutomationCommands"
   fake.files[CONFIG_PATH] = Json.encode({ port = 1, token = "t" })
   sdk.LrApplication.developPresetFolders = function()
@@ -1124,7 +1117,7 @@ test("keep training: profile, marker and accepted photos reach the Bridge", func
   eq(body.profile_id, "p1", "keeps training this profile")
   eq(body.accepted_marker.kind, "label", "marker kind")
   eq(body.accepted_marker.value, "green", "marker value")
-  eq(table.concat(body.accepted_lr_catalog_uuids, ","), "a,c", "the green photos are accepted")
+  eq(body.accepted_lr_catalog_uuids, nil, "the Bridge decides which photos carry the marker")
   eq(body.untouched.Highlights2012, -100, "the import preset's value is a placeholder")
   eq(body.untouched.Contrast2012, nil, "a neutral 0 is no placeholder")
   eq(body.untouched.GrainAmount, nil, "only sliders")

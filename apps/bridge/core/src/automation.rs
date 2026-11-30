@@ -78,6 +78,19 @@ struct Inner {
 #[derive(Default)]
 pub struct AutomationQueue {
     inner: Mutex<Inner>,
+    /// Woken whenever a command finishes, for [`AutomationQueue::run`].
+    finished: tokio::sync::Notify,
+}
+
+/// Why a command the Bridge sent to Lightroom brought no result.
+#[derive(Debug, thiserror::Error)]
+pub enum ChannelError {
+    #[error("Lightroom is not connected (open Lightroom Classic with the Calotype plugin)")]
+    NotConnected,
+    #[error("Lightroom: {0}")]
+    Failed(String),
+    #[error("Lightroom did not answer within {0} s")]
+    Timeout(u64),
 }
 
 impl AutomationQueue {
@@ -132,13 +145,51 @@ impl AutomationQueue {
     }
 
     pub fn finish(&self, id: u64, ok: bool, result: Value) -> Option<Command> {
-        let mut inner = self.lock();
-        let cmd = inner.commands.get_mut(&id)?;
-        cmd.status = "done".into();
-        cmd.ok = Some(ok);
-        cmd.result = Some(result);
-        cmd.finished_at = Some(now());
-        Some(cmd.clone())
+        let done = {
+            let mut inner = self.lock();
+            let cmd = inner.commands.get_mut(&id)?;
+            cmd.status = "done".into();
+            cmd.ok = Some(ok);
+            cmd.result = Some(result);
+            cmd.finished_at = Some(now());
+            cmd.clone()
+        };
+        self.finished.notify_waiters();
+        Some(done)
+    }
+
+    /// Send a window command to Lightroom from the Bridge itself and wait for its result (the
+    /// Bridge asks Lightroom, ADR 013 update 2026-11-30).
+    pub async fn run(
+        &self,
+        command: &str,
+        args: Value,
+        timeout_secs: u64,
+    ) -> Result<Value, ChannelError> {
+        if !self.plugin_connected() {
+            return Err(ChannelError::NotConnected);
+        }
+        let cmd = self
+            .enqueue(command, args, false)
+            .map_err(ChannelError::Failed)?;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+        loop {
+            // Register before checking, so a finish between the check and the wait is not lost.
+            let notified = self.finished.notified();
+            if let Some(done) = self.get(cmd.id).filter(|c| c.status == "done") {
+                let result = done.result.unwrap_or(Value::Null);
+                return if done.ok == Some(true) {
+                    Ok(result)
+                } else {
+                    Err(ChannelError::Failed(
+                        result["error"].as_str().unwrap_or("failed").to_owned(),
+                    ))
+                };
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return Err(ChannelError::Timeout(timeout_secs));
+            }
+        }
     }
 
     /// The plugin's progress on a running command (shown by the window).
@@ -283,6 +334,48 @@ mod tests {
             small["thumbnails"]["b"], "not base64 !",
             "undecodable left as it was"
         );
+    }
+
+    #[tokio::test]
+    async fn the_bridge_waits_for_lightroom_s_answer() {
+        let q = std::sync::Arc::new(AutomationQueue::default());
+        assert!(matches!(
+            q.run("folders", json!({}), 1).await,
+            Err(ChannelError::NotConnected)
+        ));
+        q.next(); // the plugin polls
+        let plugin = {
+            let q = q.clone();
+            tokio::spawn(async move {
+                loop {
+                    if let Some(cmd) = q.next() {
+                        q.finish(cmd.id, true, json!({"folders": [1]}));
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+        let r = q.run("folders", json!({}), 5).await.unwrap();
+        assert_eq!(r, json!({"folders": [1]}));
+        plugin.await.unwrap();
+
+        // Refused in Lightroom: the plugin's error message.
+        let failing = {
+            let q = q.clone();
+            tokio::spawn(async move {
+                loop {
+                    if let Some(cmd) = q.next() {
+                        q.finish(cmd.id, false, json!({"error": "no folder X"}));
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+        let err = q.run("folder_photos", json!({}), 5).await.unwrap_err();
+        assert!(err.to_string().contains("no folder X"));
+        failing.await.unwrap();
     }
 
     #[test]

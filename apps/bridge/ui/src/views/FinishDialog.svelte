@@ -1,22 +1,20 @@
 <script lang="ts">
   // Finish a Shoot: a Profile learns from its finished photos (retrain, its earlier photos
-  // stay). The counts explain what it learns from; the decision which photos teach stays with
-  // the engine (no-self-learning guard) and the plugin (accepted marker).
-  import { api, carriesMarker, type PhotoState, type Profile, type Progress, type ShootPhoto } from "../lib/api";
+  // stay). The dialog shows the Bridge's learning plan — the same rule training uses — and
+  // decides nothing itself.
+  import { api, type LearningPlan, type Profile, type Progress, type ShootPhoto } from "../lib/api";
   import ProgressBar from "../lib/ProgressBar.svelte";
   import { t } from "../lib/strings";
 
   let {
+    path,
     photos,
-    states,
-    lastProfile,
     profiles,
     onclose,
     ondone,
   }: {
+    path: string;
     photos: ShootPhoto[];
-    states: Record<string, PhotoState>;
-    lastProfile: Record<string, string>;
     profiles: Profile[];
     onclose: () => void;
     ondone: (message: string) => void;
@@ -25,10 +23,7 @@
   /** The profile applied most often in this Shoot, else the first ready one. */
   function usual(): string {
     const n: Record<string, number> = {};
-    for (const p of photos) {
-      const id = lastProfile[p.uuid];
-      if (id) n[id] = (n[id] ?? 0) + 1;
-    }
+    for (const p of photos) if (p.profile_id) n[p.profile_id] = (n[p.profile_id] ?? 0) + 1;
     const best = Object.entries(n)
       .filter(([id]) => profiles.some((p) => p.profile_id === id))
       .sort((a, b) => b[1] - a[1])[0];
@@ -36,37 +31,39 @@
   }
 
   let profileId = $state(usual());
+  let plan = $state<LearningPlan | null>(null);
   let busy = $state(false);
   let progress = $state<Progress | null>(null);
   let error = $state<string | null>(null);
   let dialog: HTMLDialogElement;
 
   const profile = $derived(profiles.find((p) => p.profile_id === profileId));
-  const fitting = $derived(photos.filter((p) => p.format_type && p.format_type === profile?.format_type));
-  const counts = $derived.by(() => {
-    const c = { corrected: 0, accepted: 0, own: 0, skipped: 0 };
-    for (const p of fitting) {
-      const s = states[p.uuid];
-      if (s === "corrected") c.corrected++;
-      else if (s === "applied" && carriesMarker(profile?.accepted_marker, p)) c.accepted++;
-      else if (s === "applied") c.skipped++;
-      else c.own++;
-    }
-    return c;
-  });
-  const learnable = $derived(counts.corrected + counts.accepted + counts.own);
 
   $effect(() => {
     dialog.showModal();
   });
 
+  // The plan for the chosen profile, asked again when the choice changes.
+  $effect(() => {
+    const id = profileId;
+    plan = null;
+    if (!id) return;
+    api
+      .learningPlan(path, id)
+      .then((p) => {
+        if (id === profileId) plan = p;
+      })
+      .catch((e) => (error = e instanceof Error ? e.message : String(e)));
+  });
+
   async function start() {
-    if (!profile) return;
+    if (!profile || !plan) return;
     busy = true;
     error = null;
     try {
       progress = null;
-      const r = await api.train(profile, fitting.map((p) => p.uuid), (p) => (progress = p));
+      const uuids = plan.photos.filter((p) => p.skip !== "other_format").map((p) => p.uuid);
+      const r = await api.train(profile, uuids, (p) => (progress = p));
       if (r.ok === false && !r.canceled) throw new Error(r.text || r.title || "training failed");
       ondone([r.title, r.text].filter(Boolean).join(" — "));
     } catch (e) {
@@ -90,23 +87,24 @@
   </label>
 
   <h3>{t.finish.learns}</h3>
-  <ul>
-    <li class="yes">{t.finish.corrected(counts.corrected)}</li>
-    {#if profile?.accepted_marker && profile.accepted_marker.kind !== "none"}
-      <li class="yes">{t.finish.accepted(counts.accepted)}</li>
-    {/if}
-    {#if counts.own}<li class="maybe">{t.finish.own(counts.own)}</li>{/if}
-    {#if counts.skipped}<li class="no">{t.finish.skipped(counts.skipped)}</li>{/if}
-    {#if photos.length - fitting.length}<li class="no">{t.finish.otherFormat(photos.length - fitting.length)}</li>{/if}
-  </ul>
+  {#if plan}
+    <ul>
+      <li class="yes">{t.finish.learnsFrom(plan.learns)}</li>
+      {#each Object.entries(plan.skipped) as [reason, n] (reason)}
+        {#if n}<li class="no">{t.finish.skip[reason]?.(n) ?? `${n} ${reason}`}</li>{/if}
+      {/each}
+    </ul>
+    {#if plan.learns < 3}<p class="error">{t.finish.tooFew}</p>{/if}
+  {:else if !error}
+    <p class="loading">{t.finish.loading}</p>
+  {/if}
 
-  {#if learnable < 3}<p class="error">{t.finish.tooFew}</p>{/if}
   {#if busy}<ProgressBar label={t.finish.learning(profile?.name ?? "")} {progress} />{/if}
   {#if error}<p class="error" role="alert">{t.error}: {error}</p>{/if}
 
   <div class="buttons">
     <button class="ghost" onclick={onclose} disabled={busy}>{t.finish.cancel}</button>
-    <button class="primary" onclick={start} disabled={busy || !profile || learnable < 3}>{t.finish.start}</button>
+    <button class="primary" onclick={start} disabled={busy || !profile || !plan || plan.learns < 3}>{t.finish.start}</button>
   </div>
 </dialog>
 
@@ -134,8 +132,8 @@
   }
   ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; }
   .yes { color: var(--text); }
-  .maybe { color: var(--text-dim); }
   .no { color: var(--text-faint); }
+  .loading { color: var(--text-faint); font-size: 13px; }
   .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
   .ghost { background: transparent; color: var(--text-dim); }
   .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }

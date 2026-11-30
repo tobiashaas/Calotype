@@ -51,28 +51,4 @@ function Markers.toValue(marker)
   return "none"
 end
 
---- Does this photo carry the marker? Reads its colour label and rating from the catalog.
-function Markers.isAccepted(marker, photo)
-  if type(marker) ~= "table" then return false end
-  if marker.kind == "label" then
-    local ok, label = pcall(photo.getRawMetadata, photo, "colorNameForLabel")
-    return ok and label == marker.value
-  end
-  if marker.kind == "rating" then
-    local ok, rating = pcall(photo.getRawMetadata, photo, "rating")
-    return ok and type(rating) == "number" and rating >= marker.min
-  end
-  return false
-end
-
---- Catalog uuids of the registered photos that carry the marker (in registration order).
-function Markers.acceptedUuids(marker, uuids, photosByUuid)
-  local out = {}
-  for _, uuid in ipairs(uuids) do
-    local photo = photosByUuid[uuid]
-    if photo and Markers.isAccepted(marker, photo) then out[#out + 1] = uuid end
-  end
-  return out
-end
-
 return Markers

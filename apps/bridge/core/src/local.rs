@@ -32,6 +32,14 @@ use crate::local_store::{LocalStore, StoredJob};
 pub const FEATURE_VERSION: &str = "histstats-face-v2-rs";
 pub const STORE_FILE: &str = "engine.sqlite3";
 
+/// A Photo for the learning plan: its current settings and whether it carries the marker.
+pub struct PlanPhoto {
+    pub uuid: String,
+    pub settings: Value,
+    pub format: Option<FormatType>,
+    pub accepted: bool,
+}
+
 /// Why a preview gave no feature vector.
 #[derive(Debug, thiserror::Error)]
 enum VectorError {
@@ -228,6 +236,33 @@ impl LocalEngine {
         );
         let state = if unchanged { "applied" } else { "corrected" };
         Ok((state, applied.profile_id.clone()))
+    }
+
+    /// The learning plan: what `profile_id` would learn from these Photos (catalog UUID,
+    /// current settings, format, accepted) — per Photo `None` (it teaches) or why not. The
+    /// same rule as training ([`lesson`]), with the profile's merged placeholders.
+    pub fn learning_plan(
+        &self,
+        profile_id: &str,
+        photos: &[PlanPhoto],
+    ) -> Result<Option<Vec<Option<Skip>>>> {
+        let store = lock(&self.inner.store);
+        let Some(profile) = store.profile(profile_id)?.filter(|p| !p.deleted) else {
+            return Ok(None);
+        };
+        let format = format_type(Some(&json!(profile.format_type))).unwrap_or(FormatType::Raw);
+        let (_, untouched, _) = merged_training(&store, profile_id)?;
+        photos
+            .iter()
+            .map(|p| {
+                if p.format != Some(format) {
+                    return Ok(Some(Skip::OtherFormat));
+                }
+                let current = settings(&p.settings);
+                Ok(lesson(&store, &p.uuid, &current, p.accepted, format, &untouched)?.err())
+            })
+            .collect::<Result<_>>()
+            .map(Some)
     }
 
     /// The engine's store (for `migrate`).
@@ -555,8 +590,65 @@ fn merged_training(
     Ok((ids, untouched, accepted))
 }
 
+/// Why a Photo teaches a Profile nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Skip {
+    /// Still holds Calotype's latest result and is not accepted (no-self-learning guard).
+    StillCalotypes,
+    /// No slider the photographer decided (none set, or only placeholders).
+    NoSlider,
+    /// Another file format than the profile's (RAW vs. JPEG / TIFF).
+    OtherFormat,
+    /// No preview / feature vector (yet).
+    NotPrepared,
+}
+
+impl Skip {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Skip::StillCalotypes => "still Calotype's result, not accepted",
+            Skip::NoSlider => "no slider the photographer decided",
+            Skip::OtherFormat => "another file format than the profile's",
+            Skip::NotPrepared => "preview unavailable",
+        }
+    }
+}
+
+/// What a Photo teaches a Profile: its training target, or why it teaches nothing — the
+/// no-self-learning guard (a Photo still holding Calotype's latest result teaches only when
+/// accepted) and the placeholders. The one rule for training and for the learning plan.
+fn lesson(
+    store: &LocalStore,
+    uuid: &str,
+    current: &Settings,
+    accepted: bool,
+    format: FormatType,
+    untouched: &Settings,
+) -> Result<std::result::Result<calotype_edit::edits::TrainingTarget, Skip>> {
+    if !accepted {
+        let results = store.results_for_photo(uuid)?;
+        if let Some(applied) = results.first() {
+            let earlier: Vec<Settings> = results[1..]
+                .iter()
+                .map(|r| settings(&r.lr_settings))
+                .collect();
+            if unchanged_since(&settings(&applied.lr_settings), current, format, &earlier) {
+                return Ok(Err(Skip::StillCalotypes));
+            }
+        }
+    }
+    let target = training_target(current, format, Some(untouched));
+    if target.sliders.is_empty() {
+        return Ok(Err(Skip::NoSlider));
+    }
+    Ok(Ok(target))
+}
+
 /// What a training run reads from the store before it trains (without holding the store).
 struct TrainingSet {
+    /// The Photos it learns from (catalog UUIDs), in order.
+    ids: Vec<String>,
     vectors: Vec<Vec<f64>>,
     targets: Vec<Sliders>,
     as_shot: Vec<bool>,
@@ -603,7 +695,7 @@ fn run_train(
         &serde_json::to_value(&model)?,
         &serde_json::to_value(&retouch)?,
     )?;
-    tracing::info!(job = %job_id, profile = %profile_id, photos = rows.len(), "local train job completed");
+    tracing::info!(job = %job_id, profile = %profile_id, photos = set.ids.len(), "local train job completed");
     store.complete_job(job_id, None)
 }
 
@@ -620,37 +712,32 @@ fn read_training_set(store: &LocalStore, job_id: &str, profile_id: &str) -> Resu
     let mut times: Vec<Option<f64>> = Vec::new();
     let mut used: Vec<Settings> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
     for id in &photo_ids {
         let Some(photo) = store.photo(id)? else {
             skipped.push(format!("{id}: not found"));
             continue;
         };
         let current = settings(&photo.settings);
-        if !accepted.contains(id) {
-            let results = store.results_for_photo(id)?;
-            if let Some(applied) = results.first() {
-                let earlier: Vec<Settings> = results[1..]
-                    .iter()
-                    .map(|r| settings(&r.lr_settings))
-                    .collect();
-                if unchanged_since(&settings(&applied.lr_settings), &current, format, &earlier) {
-                    skipped.push(format!(
-                        "{id}: still Calotype's result of job {}, not accepted",
-                        applied.job_id
-                    ));
-                    continue;
-                }
+        let target = match lesson(
+            store,
+            id,
+            &current,
+            accepted.contains(id),
+            format,
+            &untouched,
+        )? {
+            Ok(target) => target,
+            Err(skip) => {
+                skipped.push(format!("{id}: {}", skip.reason()));
+                continue;
             }
-        }
-        let target = training_target(&current, format, Some(&untouched));
-        if target.sliders.is_empty() {
-            skipped.push(format!("{id}: no slider the photographer decided"));
-            continue;
-        }
+        };
         let Some(vector) = photo.vector.clone() else {
-            skipped.push(format!("{id}: preview unavailable"));
+            skipped.push(format!("{id}: {}", Skip::NotPrepared.reason()));
             continue;
         };
+        ids.push(id.clone());
         vectors.push(vector);
         targets.push(target.sliders);
         as_shot.push(target.as_shot);
@@ -662,6 +749,7 @@ fn read_training_set(store: &LocalStore, job_id: &str, profile_id: &str) -> Resu
             skipped.iter().take(20).cloned().collect::<Vec<_>>().join("; "));
     }
     Ok(TrainingSet {
+        ids,
         vectors,
         targets,
         as_shot,
@@ -731,6 +819,97 @@ fn run_edit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local_store::StoredProfile;
+
+    /// The Finish dialog shows the learning plan; training must learn from exactly those
+    /// Photos (ADR 013 update: one rule, one test keeping them equal).
+    #[test]
+    fn the_learning_plan_is_what_training_learns_from() {
+        let engine = LocalEngine::in_memory(Arc::new(calotype_models::features::NoFaces)).unwrap();
+        let calotype =
+            json!({ "Exposure2012": 0.35, "Contrast2012": -20, "WhiteBalance": "As Shot" });
+        let photos = [
+            (
+                "own",
+                json!({ "Exposure2012": 0.5, "Highlights2012": -100 }),
+                false,
+            ),
+            ("kept", calotype.clone(), false),
+            ("kept-accepted", calotype.clone(), true),
+            (
+                "moved",
+                json!({ "Exposure2012": 0.9, "Contrast2012": -20, "WhiteBalance": "As Shot" }),
+                false,
+            ),
+            ("placeholder", json!({ "Highlights2012": -100 }), false),
+        ];
+        let accepted: Vec<String> = photos
+            .iter()
+            .filter(|p| p.2)
+            .map(|p| p.0.to_owned())
+            .collect();
+        let ids: Vec<String> = photos.iter().map(|p| p.0.to_owned()).collect();
+        {
+            let store = engine.store();
+            store
+                .import_profile(&StoredProfile {
+                    id: "p".into(),
+                    name: "P".into(),
+                    genre: "wedding".into(),
+                    format_type: "raw".into(),
+                    color_type: "color".into(),
+                    status: "ready".into(),
+                    version: 1,
+                    model: None,
+                    base_preset: json!({}),
+                    retouch: json!({}),
+                    accepted_marker: None,
+                    failure_reason: None,
+                    deleted: false,
+                })
+                .unwrap();
+            for (i, (id, settings, _)) in photos.iter().enumerate() {
+                store
+                    .put_photo(id, settings, &json!({}), &[i as f64; 4], FEATURE_VERSION)
+                    .unwrap();
+            }
+            for id in ["kept", "kept-accepted", "moved"] {
+                store.add_result("j0", id, Some("p"), &calotype).unwrap();
+            }
+            let untouched = json!({ "Highlights2012": -100 });
+            store
+                .add_train_job("t1", "p", &ids, &untouched, &accepted)
+                .unwrap();
+        }
+
+        let trained = read_training_set(&engine.store(), "t2", "p").unwrap().ids;
+        let plan: Vec<PlanPhoto> = photos
+            .iter()
+            .map(|(id, settings, acc)| PlanPhoto {
+                uuid: (*id).to_owned(),
+                settings: settings.clone(),
+                format: Some(FormatType::Raw),
+                accepted: *acc,
+            })
+            .collect();
+        let skips = engine.learning_plan("p", &plan).unwrap().unwrap();
+        let planned: Vec<String> = plan
+            .iter()
+            .zip(&skips)
+            .filter(|(_, s)| s.is_none())
+            .map(|(p, _)| p.uuid.clone())
+            .collect();
+        assert_eq!(planned, trained);
+        assert_eq!(
+            planned,
+            vec!["own", "kept-accepted", "moved", "placeholder"]
+        );
+        assert_eq!(
+            skips[1],
+            Some(Skip::StillCalotypes),
+            "still Calotype's, not accepted"
+        );
+    }
 
     #[test]
     fn capture_times_differ_by_their_seconds() {
