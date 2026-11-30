@@ -209,6 +209,17 @@ local only, Rust only, Svelte window, phases 0–8 (Linux with phase 8) — is p
 [`docs/plan/desktop-app.md`](docs/plan/desktop-app.md) (ADR 008–012); 8.1, 8.7, 8.8 and 8.9 are
 parts of it.
 
+### The app, phase 2 — the window (order from the architecture review 2026-11-30, ADR 013 update, ADR 014)
+- [x] Plugin channel official, the window as its client; Shoots (Lightroom folders), the Shoot view, Finish with the learning dialog (#40–#43)
+- [ ] Photo state + learning plan in the Bridge over the `Workspace` seam: the Bridge asks Lightroom for a Shoot's Photos (Rust names the develop keys), four states incl. accepted, the accepted-marker rule only in Rust (also for training from the menu), a rating marker without `min` refused (422); the Finish dialog shows the plan training uses (one test keeps them equal); local engine only, explicit failure code on the server engine
+- [ ] Folder Shoots, *add*: `FolderWorkspace` (RAW only), `shoots` table for both Workspaces, Cover (random from the best, kept, re-roll, cached), status incl. finished; apply writes XMP with a per-run backup and undo; `calotype-folder` on the same adapter
+- [ ] Import *copy / move* into the root folder (`YYYY-MM-DD <name>`), optional backup copy, verify size + SHA-256 before deleting, skip duplicates (name, size, capture time); folder picker first, card detection later
+- [ ] Hand-over: "In Lightroom übernehmen" (plugin `catalog:addPhoto`), the Shoot's Workspace becomes Lightroom
+- [ ] Training from the window directly in the Bridge (no round through the plugin); apply stays on the plugin until compute and write are split
+- [ ] Split `Engine`'s job run from its read view and profile upkeep
+- [ ] One catalog for the plugin channel's commands (names, arguments, result shapes, window / test), checked by Rust, Lua and the window
+- [ ] `/v1/photos/states` (or its successor) in `plugin-bridge-api.yaml`
+
 ### 8.1 Local inference on every machine
 - [ ] ONNX Runtime for our own models, one execution provider per platform: CoreML (Apple Silicon), CUDA / TensorRT (NVIDIA), DirectML (AMD, Intel Arc/Iris), OpenVINO (Intel Core Ultra NPU), QNN (Snapdragon X), CPU fallback
 - [ ] Embed it in the Bridge / Tauri app (`ort` crate) so photographers need no Python or CUDA install

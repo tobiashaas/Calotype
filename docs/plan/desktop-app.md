@@ -108,15 +108,23 @@ Each phase ends with something that works. Phases 0–3 make the first release.
 
 ### Phase 2 — The window (first release scope)
 
-- Plugin command channel made official (no `automation` switch), the window as its client.
-- Home: Shoots = folders of the open catalog, with status (new / culled / applied / finished).
+- Plugin command channel made official (no `automation` switch), the window as its client. ✅
+- Shoots in two Workspaces ([ADR 014](../adr/014-shoots-in-folders-and-lightroom.md)): folders
+  of the open Lightroom catalog, and folders on disk (add, or copy / move from a card into the
+  root folder, with an optional backup copy). One list with a Cover per Shoot and status (new /
+  culled / applied / finished); "In Lightroom übernehmen" for folder Shoots.
 - Inside a Shoot: grid, loupe, filmstrip, per-photo status (open, applied by Calotype,
   corrected, accepted), job progress.
 - Profiles: create from finished Shoots, choose per Shoot, Apply (kept Photos, snapshot,
   undo per run), **Finish** with the learning dialog, "Train now".
 - Exchange file export / import for Looks and Profiles.
-- Done when: a new Shoot goes from import to Finished in the window plus Lightroom, and the
-  Profile has learned from it — without the command line and without the server.
+- Order of the work (architecture review 2026-11-30, ADR 013 update): (1) Photo state and
+  learning plan in the Bridge over the `Workspace` seam; (2) folder Shoots (add); (3) copy /
+  move; (4) hand-over to Lightroom; (5) training from the window directly in the Bridge;
+  (6) split `Engine`'s job run from its read view; (7) one catalog for the plugin commands.
+- Done when: a new Shoot goes from import to Finished in the window (plus Lightroom, or with
+  folders only), and the Profile has learned from it — without the command line and without
+  the server.
 
 ### Phase 3 — Shipping the first release (Windows)
 
@@ -156,10 +164,10 @@ Each phase ends with something that works. Phases 0–3 make the first release.
 - CoreML execution provider, macOS build, unsigned distribution with instructions and a
   Homebrew cask; plugin install path for Lightroom on macOS.
 
-### Phase 8 — Folder mode in the window, and Linux
+### Phase 8 — RAW preview and Linux
 
-- Approximate RAW preview with `rawler`, which makes the window useful in folder mode
-  (Edit shows a picture, not only values): exposure, white balance, tone, curve on the decoded
+- Approximate RAW preview with `rawler`, so folder Shoots show their edits (until then they
+  show the camera's preview): exposure, white balance, tone, curve on the decoded
   RAW — never Lightroom-identical.
 - Linux as a full platform: `.deb` and AppImage from CI (built since the first release),
   folder mode as its workflow (Lightroom Classic has no Linux version), ONNX Runtime on the CPU,

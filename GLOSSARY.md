@@ -106,8 +106,20 @@ The local slider values the photographer uses inside one kind of AI mask.
 ## A shoot
 
 **Shoot**:
-The Photos of one occasion (a wedding, a client job) edited together: one folder, in a Lightroom catalog or on disk.
-_Avoid_: session, job, event, album
+The Photos of one occasion (a wedding, a client job) edited together: one folder, in a Lightroom catalog or on disk. Calotype has no container above Shoots: the home page is simply the Shoots, each in its Workspace.
+_Avoid_: session, job, event, album, catalog (Lightroom's word), library (the shared archive)
+
+**Cover**:
+The Photo that stands for a Shoot on its card: chosen once at random from the Shoot's best Photos, kept until the photographer rolls again.
+_Avoid_: thumbnail, title image, gallery photo
+
+**Root folder**:
+Where Calotype puts Shoots it copies or moves in, one folder per Shoot named by date and name.
+_Avoid_: library folder, catalog folder
+
+**Hand-over**:
+Giving a Shoot from folders to Lightroom: Lightroom takes in its Photos with their sidecars and is in charge of the Shoot from then on.
+_Avoid_: export, sync
 
 **Finished shoot**:
 A Shoot the photographer has Finished.
@@ -210,7 +222,7 @@ Working on plain RAW + XMP folders without Lightroom.
 _Avoid_: standalone, CLI mode
 
 **Workspace**:
-Where a photographer's Shoots live: a Lightroom catalog or plain folders.
+Where a Shoot lives: the open Lightroom catalog, or plain folders on disk. Every Shoot has exactly one; a Hand-over moves it from folders to Lightroom.
 _Avoid_: source, backend, library
 
 **Preview**:
