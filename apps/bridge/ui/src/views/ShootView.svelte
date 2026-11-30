@@ -4,7 +4,8 @@
   // and applying a Profile. Everything goes through the plugin channel or the Bridge.
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
-  import { api, type Folder, type PhotoState, type Profile, type ShootPhoto } from "../lib/api";
+  import { api, carriesMarker, type Folder, type PhotoState, type Profile, type ShootPhoto } from "../lib/api";
+  import FinishDialog from "./FinishDialog.svelte";
   import { t } from "../lib/strings";
 
   let { folder, onback }: { folder: Folder; onback: () => void } = $props();
@@ -14,6 +15,8 @@
 
   let photos = $state<ShootPhoto[] | null>(null);
   let states = $state<Record<string, PhotoState>>({});
+  let lastProfile = $state<Record<string, string>>({});
+  let finishing = $state(false);
   let thumbs = $state<Record<string, string>>({});
   let profiles = $state<Profile[]>([]);
   let profileId = $state("");
@@ -25,9 +28,17 @@
 
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
   const stateOf = (uuid: string): PhotoState => states[uuid] ?? "unknown";
+  /** What the grid shows: `applied` becomes `accepted` when the photo carries the marker of
+   *  the profile that made its result. */
+  function shown(p: ShootPhoto): string {
+    const s = stateOf(p.uuid);
+    if (s !== "applied") return s;
+    const marker = profiles.find((x) => x.profile_id === lastProfile[p.uuid])?.accepted_marker;
+    return carriesMarker(marker, p) ? "accepted" : s;
+  }
   const counts = $derived.by(() => {
     const c: Record<string, number> = {};
-    for (const p of photos ?? []) c[stateOf(p.uuid)] = (c[stateOf(p.uuid)] ?? 0) + 1;
+    for (const p of photos ?? []) c[shown(p)] = (c[shown(p)] ?? 0) + 1;
     return c;
   });
   const openUuids = $derived((photos ?? []).filter((p) => stateOf(p.uuid) === "open").map((p) => p.uuid));
@@ -38,8 +49,20 @@
     try {
       const r = await api.folderPhotos(folder.path);
       photos = r.photos;
-      states = (await api.photoStates(r.photos)).states;
+      const st = await api.photoStates(r.photos);
+      states = st.states;
+      lastProfile = st.profiles;
       error = null;
+    } catch (e) {
+      error = message(e);
+    }
+  }
+
+  async function loadProfiles() {
+    try {
+      const all = await api.profiles();
+      profiles = all.filter((p) => p.status === "ready").sort((a, b) => a.name.localeCompare(b.name, "de"));
+      profileId ||= profiles[0]?.profile_id ?? "";
     } catch (e) {
       error = message(e);
     }
@@ -47,14 +70,15 @@
 
   $effect(() => {
     load();
-    api
-      .profiles()
-      .then((all) => {
-        profiles = all.filter((p) => p.status === "ready").sort((a, b) => a.name.localeCompare(b.name, "de"));
-        profileId ||= profiles[0]?.profile_id ?? "";
-      })
-      .catch((e) => (error = message(e)));
+    loadProfiles();
   });
+
+  async function finished(text: string) {
+    finishing = false;
+    notice = text;
+    await loadProfiles();
+    await load();
+  }
 
   // ---- thumbnails: requested for tiles that scroll into view, a batch at a time ----------
   const wanted = new Set<string>();
@@ -151,6 +175,9 @@
     <nav class="tabs" aria-label="Shoot">
       <span class="tab active">{t.shoot.tabs.photos}</span>
     </nav>
+    {#if photos && photos.length > 0 && profiles.length > 0}
+      <button class="finish" onclick={() => (finishing = true)} disabled={!!busy}>{t.shoot.finish}</button>
+    {/if}
   </div>
 
   {#if error}
@@ -164,7 +191,7 @@
   {:else}
     <div class="tools">
       <p class="legend">
-        {#each ["open", "applied", "corrected", "unknown"] as s (s)}
+        {#each ["open", "applied", "accepted", "corrected", "unknown"] as s (s)}
           {#if counts[s]}
             <span><i class="dot {s}"></i>{t.shoot.legend(counts[s], t.shoot.state[s])}</span>
           {/if}
@@ -202,14 +229,14 @@
             class:selected={selected.has(p.uuid)}
             onclick={(e) => pick(e, i)}
             ondblclick={() => show([p.uuid])}
-            title={`${p.name} — ${t.shoot.state[stateOf(p.uuid)]}`}
+            title={`${p.name} — ${t.shoot.state[shown(p)]}`}
             use:lazy={p.uuid}
           >
             <span class="img">
               {#if thumbs[p.uuid]}<img src={thumbs[p.uuid]} alt={p.name} loading="lazy" />{/if}
             </span>
             <span class="caption">
-              <i class="dot {stateOf(p.uuid)}"></i>
+              <i class="dot {shown(p)}"></i>
               <span class="name">{p.name}{p.copy_name ? ` (${p.copy_name})` : ""}</span>
             </span>
           </button>
@@ -218,6 +245,10 @@
     </ul>
   {/if}
 </section>
+
+{#if finishing && photos}
+  <FinishDialog {photos} {states} {lastProfile} {profiles} onclose={() => (finishing = false)} ondone={finished} />
+{/if}
 
 <style>
   .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-bottom: 18px; }
@@ -234,6 +265,17 @@
   .back:hover { color: var(--text); background: var(--surface-2); }
   h1 { font-size: 20px; }
   .tabs { margin-left: auto; display: flex; gap: 4px; }
+  .finish {
+    padding: 6px 14px;
+    font: inherit;
+    font-weight: 600;
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--accent);
+  }
+  .finish:hover:not(:disabled) { background: var(--accent); color: var(--accent-ink); }
+  .finish:disabled { opacity: 0.45; cursor: default; }
   .tab { padding: 4px 12px; border-radius: 999px; color: var(--text-dim); }
   .tab.active { background: var(--surface-2); color: var(--text); }
   .tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
@@ -291,6 +333,7 @@
   .dot { flex: none; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--text-faint); }
   .dot.applied { background: var(--accent); }
   .dot.corrected { background: var(--ok); }
+  .dot.accepted { background: var(--ok); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 35%, transparent); }
   .dot.unknown { background: transparent; border: 1px solid var(--text-faint); }
   .note { padding: 16px; border: 1px dashed var(--line); border-radius: var(--radius); color: var(--text-faint); }
   .error { color: var(--bad); }

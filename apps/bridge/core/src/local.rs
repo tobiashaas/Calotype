@@ -205,33 +205,29 @@ impl LocalEngine {
 
     /// A photo's state for the window: `open` (no Calotype result), `applied` (still holds
     /// Calotype's latest result) or `corrected` (moved since) — the no-self-learning guard's
-    /// reading of the same data.
+    /// reading of the same data — and the profile of that latest result.
     pub fn photo_state(
         &self,
         uuid: &str,
         settings: &Value,
         format: FormatType,
-    ) -> Result<&'static str> {
+    ) -> Result<(&'static str, Option<String>)> {
         let results = lock(&self.inner.store).results_for_photo(uuid)?;
         let Some(applied) = results.first() else {
-            return Ok("open");
+            return Ok(("open", None));
         };
         let earlier: Vec<Settings> = results[1..]
             .iter()
             .map(|r| self::settings(&r.lr_settings))
             .collect();
-        Ok(
-            if unchanged_since(
-                &self::settings(&applied.lr_settings),
-                &self::settings(settings),
-                format,
-                &earlier,
-            ) {
-                "applied"
-            } else {
-                "corrected"
-            },
-        )
+        let unchanged = unchanged_since(
+            &self::settings(&applied.lr_settings),
+            &self::settings(settings),
+            format,
+            &earlier,
+        );
+        let state = if unchanged { "applied" } else { "corrected" };
+        Ok((state, applied.profile_id.clone()))
     }
 
     /// The engine's store (for `migrate`).

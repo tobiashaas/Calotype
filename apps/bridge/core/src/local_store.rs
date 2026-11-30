@@ -67,6 +67,8 @@ pub type TrainJob = (Vec<String>, Value, Vec<String>);
 #[derive(Debug, Clone)]
 pub struct StoredResult {
     pub job_id: String,
+    /// The profile that made it (none: learned from the shoot's own edits).
+    pub profile_id: Option<String>,
     pub lr_settings: Value,
 }
 
@@ -424,12 +426,14 @@ impl LocalStore {
     /// Calotype's results for a photo, newest first (any job, any profile).
     pub fn results_for_photo(&self, photo_id: &str) -> Result<Vec<StoredResult>> {
         let mut stmt = self.conn.prepare(
-            "SELECT job_id, lr_settings_json FROM edit_results WHERE photo_id = ?1 ORDER BY seq DESC",
+            "SELECT job_id, profile_id, lr_settings_json FROM edit_results WHERE photo_id = ?1
+             ORDER BY seq DESC",
         )?;
         let rows = stmt.query_map([photo_id], |r| {
             Ok(StoredResult {
                 job_id: r.get(0)?,
-                lr_settings: json(r.get(1)?),
+                profile_id: r.get(1)?,
+                lr_settings: json(r.get(2)?),
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)

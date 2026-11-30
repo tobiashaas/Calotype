@@ -58,6 +58,9 @@ pub enum Step {
     Later(String),
 }
 
+/// A photo's state for the window and the profile of Calotype's latest result for it.
+pub type PhotoState = (&'static str, Option<String>);
+
 pub enum Engine {
     Remote(RemoteEngine),
     Local(crate::local::LocalEngine),
@@ -130,11 +133,12 @@ impl Engine {
     }
 
     /// Per photo (catalog UUID, current settings, format) its state — `open`, `applied`,
-    /// `corrected` — or `None` when the engine cannot tell (the server keeps no such view).
+    /// `corrected` — and the profile of Calotype's latest result for it; `None` when the
+    /// engine cannot tell (the server keeps no such view).
     pub fn photo_states(
         &self,
         photos: &[(String, Value, calotype_edit::sliders::FormatType)],
-    ) -> Option<anyhow::Result<Vec<&'static str>>> {
+    ) -> Option<anyhow::Result<Vec<PhotoState>>> {
         match self {
             Engine::Remote(_) => None,
             Engine::Local(e) => Some(

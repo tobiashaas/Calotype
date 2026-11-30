@@ -46,6 +46,14 @@ export interface Folder {
 
 export type PhotoState = "open" | "applied" | "corrected" | "unknown";
 
+/** Does a photo carry the photographer's marker for accepted photos (same rule as Markers.lua)? */
+export function carriesMarker(marker: Marker | null | undefined, photo: { label: string | null; rating: number | null }): boolean {
+  if (!marker) return false;
+  if (marker.kind === "label") return !!marker.value && photo.label === marker.value;
+  if (marker.kind === "rating") return typeof photo.rating === "number" && photo.rating >= (marker.min ?? 6);
+  return false;
+}
+
 /** A photo of a Shoot (plugin command `folder_photos`). */
 export interface ShootPhoto {
   uuid: string;
@@ -55,6 +63,8 @@ export interface ShootPhoto {
   format_type: "raw" | "jpeg_tiff" | null;
   rating: number | null;
   pick_status: number | null;
+  /** Lightroom's colour label name ("red", "green" …, "none"). */
+  label: string | null;
   virtual_copy: boolean;
   captured: number | null;
   settings: Record<string, unknown>;
@@ -134,8 +144,15 @@ export const api = {
   selectInLightroom: (uuids: string[]) => plugin<{ selected: number }>("select", { uuids }),
   apply: (profileId: string, uuids: string[]) =>
     plugin<ApplyResult>("apply", { profile: profileId, uuids }, 3_600_000),
+  /** Retrain a profile with these photos (its earlier photos stay), as Lightroom's train menu. */
+  train: (profile: Profile, uuids: string[]) =>
+    plugin<ApplyResult>(
+      "train",
+      { profile_id: profile.profile_id, name: profile.name, uuids, marker: profile.accepted_marker ?? undefined },
+      3_600_000,
+    ),
   photoStates: (photos: ShootPhoto[]) =>
-    call<{ states: Record<string, PhotoState> }>("POST", "/v1/photos/states", {
+    call<{ states: Record<string, PhotoState>; profiles: Record<string, string> }>("POST", "/v1/photos/states", {
       photos: photos
         .filter((p) => p.format_type)
         .map((p) => ({ uuid: p.uuid, format_type: p.format_type, settings: p.settings })),
