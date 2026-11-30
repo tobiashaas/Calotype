@@ -61,3 +61,23 @@ the files stay ordinary RAWs, the edits go into XMP sidecars, and Calotype only 
   hand-over is the supported path. The first release gets bigger.
 - Not decided here: JPEG / TIFF in folder Shoots, memory-card detection, file renaming on
   import, and folder Shoots' culling (it comes with the culling port, phase 4).
+
+## Update 2026-11-30 — which Lightroom catalog
+
+- Lightroom has one catalog open at a time, and a plugin cannot open another. The plugin
+  always works on the **open** catalog.
+- A Lightroom Shoot is identified by the catalog's own id (`Adobe_storeProviderID` in the
+  `.lrcat`) and the folder's id (`AgLibraryFolder.id_global`), not by paths. The Bridge reads both
+  ids from the catalog file, because the SDK does not expose them. Moving the catalog or
+  relinking a folder keeps Cover, Finish and the Profile. Paths are stored for display only and
+  refreshed on every read. A copied catalog shares its id with the original, which is
+  accepted.
+- The Bridge remembers every catalog the plugin was connected to; "Katalog hinzufügen" adds an
+  `.lrcat` it never saw. The home page shows the **open** catalog's Shoots live, with every
+  action. It shows **other known catalogs read-only** (folders, photo counts, cached Covers,
+  status) with the hint to open them in Lightroom to apply or Finish.
+- **Who reads what:** the open catalog only through the plugin, because Lightroom holds it
+  locked and writes to it. Closed catalogs are read directly from the file, read-only
+  (`catalog.rs`). The Bridge never writes into a catalog; only Lightroom does, through the
+  plugin.
+
