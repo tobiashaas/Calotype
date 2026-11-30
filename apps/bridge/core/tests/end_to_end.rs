@@ -721,7 +721,14 @@ async fn every_server_request_field_passes_through_the_bridge() {
             .unwrap()
             .iter()
             .filter(|(name, _)| !["schema_version", "photo_ids"].contains(&name.as_str()))
-            .map(|(name, prop)| (name.clone(), sample(prop)))
+            .map(|(name, prop)| {
+                // The Bridge reads the marker itself (accepted photos): it must be a real one.
+                let value = match name.as_str() {
+                    "accepted_marker" => json!({"kind": "label", "value": "green"}),
+                    _ => sample(prop),
+                };
+                (name.clone(), value)
+            })
             .collect();
         assert!(!fields.is_empty());
         let mut body = json!({"schema_version": format!("bridge-{kind}-v1"),

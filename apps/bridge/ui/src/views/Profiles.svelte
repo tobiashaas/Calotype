@@ -5,6 +5,7 @@
   import { Edit02Icon, Delete02Icon } from "@hugeicons/core-free-icons";
   import { api, type Profile, type Marker } from "../lib/api";
   import { t } from "../lib/strings";
+  import MaturityBar from "../lib/MaturityBar.svelte";
 
   let profiles: Profile[] = $state([]);
   let loaded = $state(false);
@@ -111,6 +112,9 @@
             {#if p.status === "ready"}<span>{t.profiles.version(p.version)}</span>{/if}
             <span>{marker(p.accepted_marker)}</span>
           </p>
+          {#if p.maturity && p.status === "ready"}
+            <div class="bar"><MaturityBar maturity={p.maturity} /></div>
+          {/if}
           {#if p.status === "failed" && p.failure_reason}
             <p class="reason">{p.failure_reason}</p>
           {/if}
@@ -131,6 +135,7 @@
 </section>
 
 <style>
+  .bar { margin-top: 10px; max-width: 420px; }
   section { max-width: 880px; }
   h1 { font-size: 22px; }
   .lead { color: var(--text-dim); margin: 6px 0 24px; }

@@ -58,6 +58,26 @@ pub enum Step {
     Later(String),
 }
 
+/// Why the engine cannot answer a question of the window.
+#[derive(Debug, thiserror::Error)]
+pub enum ViewError {
+    /// Shoot state and learning plan exist only in the local engine (ADR 013 update).
+    #[error("not available on the server engine (set \"engine\": \"local\" in bridge.json)")]
+    NotOnServerEngine,
+    #[error(transparent)]
+    Failed(#[from] anyhow::Error),
+}
+
+impl ViewError {
+    /// The failure code the window shows its own hint for.
+    pub fn code(&self) -> &'static str {
+        match self {
+            ViewError::NotOnServerEngine => "not_on_server_engine",
+            ViewError::Failed(_) => "processing_error",
+        }
+    }
+}
+
 /// A photo's state for the window and the profile of Calotype's latest result for it.
 pub type PhotoState = (&'static str, Option<String>);
 
@@ -133,20 +153,30 @@ impl Engine {
     }
 
     /// Per photo (catalog UUID, current settings, format) its state — `open`, `applied`,
-    /// `corrected` — and the profile of Calotype's latest result for it; `None` when the
-    /// engine cannot tell (the server keeps no such view).
+    /// `corrected` — and the profile of Calotype's latest result for it. Local engine only.
     pub fn photo_states(
         &self,
         photos: &[(String, Value, calotype_edit::sliders::FormatType)],
-    ) -> Option<anyhow::Result<Vec<PhotoState>>> {
+    ) -> Result<Vec<PhotoState>, ViewError> {
         match self {
-            Engine::Remote(_) => None,
-            Engine::Local(e) => Some(
-                photos
-                    .iter()
-                    .map(|(uuid, settings, format)| e.photo_state(uuid, settings, *format))
-                    .collect(),
-            ),
+            Engine::Remote(_) => Err(ViewError::NotOnServerEngine),
+            Engine::Local(e) => Ok(photos
+                .iter()
+                .map(|(uuid, settings, format)| e.photo_state(uuid, settings, *format))
+                .collect::<anyhow::Result<_>>()?),
+        }
+    }
+
+    /// What `profile_id` would learn from these Photos (`None` per Photo: it teaches), or
+    /// `Ok(None)` for an unknown profile. Local engine only.
+    pub fn learning_plan(
+        &self,
+        profile_id: &str,
+        photos: &[crate::local::PlanPhoto],
+    ) -> Result<Option<Vec<Option<crate::local::Skip>>>, ViewError> {
+        match self {
+            Engine::Remote(_) => Err(ViewError::NotOnServerEngine),
+            Engine::Local(e) => Ok(e.learning_plan(profile_id, photos)?),
         }
     }
 

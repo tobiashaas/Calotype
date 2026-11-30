@@ -30,6 +30,18 @@ local sdk = {
     end,
     post = function(url, body, headers, method)
       fake.requests[#fake.requests + 1] = { method = method, url = url, headers = headers, body = body }
+      -- A batch of photos takes one queued answer per photo (tests queue "register a",
+      -- "register b" …) and answers like the Bridge's batch route.
+      if url:find("/v1/photos/batch", 1, true) then
+        local photos = require("Json").decode(body).photos
+        local out = {}
+        for i, p in ipairs(photos) do
+          local raw, response = table.remove(fake.responses, 1)()
+          if response.status >= 300 then return raw, response end
+          out[i] = { lr_catalog_uuid = p.lr_catalog_uuid, status = "pending" }
+        end
+        return require("Json").encode({ photos = out }), { status = 202 }
+      end
       return table.remove(fake.responses, 1)()
     end,
   },
@@ -42,6 +54,7 @@ local sdk = {
   end,
   LrTasks = { sleep = function() end, pcall = pcall },
   LrStringUtils = { encodeBase64 = function(s) return "b64:" .. s end },
+  LrDate = { currentTime = function() return 0 end },
   LrApplication = { versionString = function() return "15.0 (test)" end },
   LrApplicationView = { switchToModule = function() end },
   LrPrefs = { prefsForPlugin = function() return {} end },
@@ -310,6 +323,30 @@ test("photo data reads decisions and EXIF with a pcall that may yield", function
   eq(d.pick_status, -1, "pick flag read")
 end)
 
+test("register photos: in batches, one call per batch; an older Bridge gets one call per photo", function()
+  fake.files[CONFIG_PATH] = Json.encode({ port = 1, token = "t" })
+  local batch = JobWait.BATCH
+  JobWait.BATCH = 2
+  for _ = 1, 3 do respond(202, { status = "pending" }) end
+  local photos = { fakePhoto("a", "RAW"), fakePhoto("b", "RAW"), fakePhoto("c", "RAW") }
+  local before = #fake.requests
+  local reg = JobWait.registerPhotos(photos, fakeProgress())
+  eq(#reg.uuids, 3, "all registered")
+  eq(#fake.requests - before, 2, "two batches for three photos")
+  assert(fake.requests[before + 1].url:find("/v1/photos/batch", 1, true), "batch route")
+  eq(#Json.decode(fake.requests[before + 1].body).photos, 2, "first batch holds two")
+
+  -- A Bridge without the batch route answers 404: then photo by photo.
+  respond(404, { error = "not found" })
+  for _ = 1, 3 do respond(202, { status = "pending" }) end
+  before = #fake.requests
+  reg = JobWait.registerPhotos(photos, fakeProgress())
+  JobWait.BATCH = batch
+  eq(#reg.uuids, 3, "all registered the old way")
+  eq(#fake.requests - before, 4, "one refused batch, then three single calls")
+  assert(fake.requests[before + 2].url:find("/v1/photos$"), "single route")
+end)
+
 test("register photos skips videos and collects formats", function()
   fake.files[CONFIG_PATH] = Json.encode({ port = 1, token = "t" })
   respond(202, { status = "pending" })
@@ -502,13 +539,14 @@ test("plugin channel: a Shoot's photos with their state keys, and Lightroom's th
     return out
   end
 
-  local ok, r = Commands.run(catalog, { command = "folder_photos", args = { path = "D:/Shoot" } }, { tests = false })
+  local ok, r = Commands.run(catalog, { command = "folder_photos",
+    args = { path = "D:/Shoot", keys = { "Exposure2012", "Temperature" } } }, { tests = false })
   eq(ok, true, "folder_photos is a window command: " .. tostring(r and r.error))
   eq(#r.photos, 2, "both photos")
   eq(r.photos[1].uuid, "a", "capture order")
   eq(r.photos[1].format_type, "raw", "format type")
   eq(r.photos[1].settings.Exposure2012, 0.3, "state key")
-  eq(r.photos[1].settings.Clarity2012, nil, "only the state keys")
+  eq(r.photos[1].settings.Clarity2012, nil, "only the keys the Bridge asked for")
   eq(r.photos[1].label, "none", "colour label (for the accepted marker)")
   ok, r = Commands.run(catalog, { command = "folder_photos", args = { path = "D:/Nope" } }, { tests = false })
   eq(ok, false, "unknown folder is an error")
@@ -566,7 +604,30 @@ test("automation: apply runs the same flow as the menu and writes the results", 
   eq(r.applied, 2, "applied")
   eq(photos[1].applied.Temperature, 5600, "settings written")
   eq(photos[1].applied.WhiteBalance, "Custom", "white balance custom")
-  eq(Json.decode(fake.requests[4].body).profile_id, "p1", "edit job for the chosen profile")
+  eq(Json.decode(fake.requests[3].body).profile_id, "p1", "edit job for the chosen profile")
+end)
+
+test("plugin channel: a running command's progress reaches the Bridge for the window", function()
+  local Commands = require "AutomationCommands"
+  fake.files[CONFIG_PATH] = Json.encode({ port = 1, token = "t" })
+  local photos = { fakePhoto("a", "RAW") }
+  local catalog = fakeCatalog(photos)
+  respond(200, { { profile_id = "p1", name = "Test", genre = "event", format_type = "raw", status = "ready", version = 1 } })
+  respond(202, { status = "pending" })                                   -- register a
+  respond(202, { job_id = "j1", status = "waiting_for_photos" })          -- edit job
+  respond(204, "")                                                        -- progress
+  respond(200, { job_id = "j1", status = "completed", results = {
+    { lr_catalog_uuid = "a", lr_settings = { Exposure2012 = 0.3 } } } })
+  local ok, r = Commands.run(catalog, { id = 7, command = "apply", args = { profile = "Test", uuids = { "a" } } },
+    { tests = false })
+  eq(ok, true, "apply ok: " .. tostring(r and r.error))
+  local progress
+  for _, req in ipairs(fake.requests) do
+    if req.url:find("/v1/plugin/commands/7/progress", 1, true) then progress = Json.decode(req.body) end
+  end
+  assert(progress, "progress posted for command 7")
+  eq(type(progress), "table", "an object")
+  eq(progress.done, nil, "indeterminate while the job runs")
 end)
 
 test("apply with straighten: crop for uncropped photos, own crops counted as kept", function()
@@ -641,9 +702,9 @@ test("apply from zero: every photo reset first, masks off, snapshot kept, then t
   eq(a.writes[2].WhiteBalance, "As Shot", "white balance back to the camera's")
   eq(a.writes[2].ToneCurvePV2012Red[4], 255, "channel curves linear")
   eq(#b.writes, 2, "a photo without masks: reset and result only")
-  local registered = Json.decode(fake.requests[2].body)
+  local registered = Json.decode(fake.requests[2].body).photos[1]
   eq(registered.lr_develop_settings.Exposure2012, 0, "the Bridge sees the reset photo, not the old edit")
-  local job = Json.decode(fake.requests[4].body)
+  local job = Json.decode(fake.requests[3].body)
   eq(job.learn_from_edits, nil, "nothing to learn from after a reset")
   eq(a.writes[3].Exposure2012, 0.3, "then the result")
   eq(a.writes[3].CropAngle, 2, "and the photo is straightened: its old crop is gone")
@@ -1031,17 +1092,9 @@ test("markers: the photographer's choice, read from each photo's label or stars"
   eq(Markers.toValue(nil), "none", "a profile without marker")
   eq(Markers.toValue(Json.null), "none", "null from the server")
 
-  local green, red, rated = markedPhoto("g", "green", 2), markedPhoto("r", "red", 5), markedPhoto("n", "none", 4)
-  eq(Markers.isAccepted({ kind = "label", value = "green" }, green), true, "green label")
-  eq(Markers.isAccepted({ kind = "label", value = "green" }, red), false, "other label")
-  eq(Markers.isAccepted({ kind = "rating", min = 4 }, rated), true, "four stars")
-  eq(Markers.isAccepted({ kind = "rating", min = 4 }, green), false, "two stars")
-  eq(Markers.isAccepted({ kind = "none" }, red), false, "no marker, nothing accepted")
-  local uuids = Markers.acceptedUuids({ kind = "rating", min = 4 }, { "g", "r", "n" }, { g = green, r = red, n = rated })
-  eq(table.concat(uuids, ","), "r,n", "in order")
 end)
 
-test("keep training: profile, marker and accepted photos reach the Bridge", function()
+test("keep training: profile and marker reach the Bridge, which decides the accepted photos", function()
   local Commands = require "AutomationCommands"
   fake.files[CONFIG_PATH] = Json.encode({ port = 1, token = "t" })
   sdk.LrApplication.developPresetFolders = function()
@@ -1064,7 +1117,7 @@ test("keep training: profile, marker and accepted photos reach the Bridge", func
   eq(body.profile_id, "p1", "keeps training this profile")
   eq(body.accepted_marker.kind, "label", "marker kind")
   eq(body.accepted_marker.value, "green", "marker value")
-  eq(table.concat(body.accepted_lr_catalog_uuids, ","), "a,c", "the green photos are accepted")
+  eq(body.accepted_lr_catalog_uuids, nil, "the Bridge decides which photos carry the marker")
   eq(body.untouched.Highlights2012, -100, "the import preset's value is a placeholder")
   eq(body.untouched.Contrast2012, nil, "a neutral 0 is no placeholder")
   eq(body.untouched.GrainAmount, nil, "only sliders")

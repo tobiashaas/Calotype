@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
+use crate::markers::Marker;
 use crate::AppState;
 
 pub const TOKEN_HEADER: &str = "x-calotype-token";
@@ -30,7 +31,9 @@ type Shared = Arc<AppState>;
 pub fn router(state: Shared) -> Router {
     let v1 = Router::new()
         .route("/v1/photos", post(register_photo))
-        .route("/v1/photos/states", post(photo_states))
+        .route("/v1/photos/batch", post(register_photos))
+        .route("/v1/shoots/photos", get(shoot_photos))
+        .route("/v1/shoots/plan", get(shoot_plan))
         .route("/v1/photos/{uuid}", get(photo_state))
         .route("/v1/jobs/train", post(queue_train))
         .route("/v1/jobs/edit", post(queue_edit))
@@ -53,6 +56,7 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/plugin/next", get(plugin_next))
         .route("/v1/plugin/commands", post(plugin_enqueue))
         .route("/v1/plugin/commands/{id}", get(plugin_get))
+        .route("/v1/plugin/commands/{id}/progress", post(plugin_progress))
         .route(
             "/v1/plugin/commands/{id}/result",
             // Thumbnails come back as base64 JPEGs: far beyond axum's 2 MB default.
@@ -172,33 +176,90 @@ struct PhotoReq {
 }
 
 async fn register_photo(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
-    let req: PhotoReq = match parse(body) {
+    let req = match checked_photo(body) {
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    if let Err(resp) = expect_schema(&req.schema_version, "bridge-photo-v1") {
-        return resp;
+    match store_photo(&state, req) {
+        Ok(row) => (StatusCode::ACCEPTED, Json(row)).into_response(),
+        Err(e) => internal(e),
     }
+}
+
+/// A photo registration, validated (`bridge-photo-v1`, uuid and path present).
+fn checked_photo(body: Value) -> Result<PhotoReq, Response> {
+    let req: PhotoReq = parse(body)?;
+    expect_schema(&req.schema_version, "bridge-photo-v1")?;
     if req.lr_catalog_uuid.trim().is_empty() || req.file_path.trim().is_empty() {
-        return error(
+        return Err(error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "lr_catalog_uuid and file_path are required",
-        );
+        ));
     }
+    Ok(req)
+}
+
+fn store_photo(state: &AppState, req: PhotoReq) -> anyhow::Result<crate::db::PhotoRow> {
     let mut extra = req.extra;
     extra.retain(|_, v| !v.is_null());
-    let row = state.db().upsert_photo(
+    state.db().upsert_photo(
         &req.lr_catalog_uuid,
         &req.file_path,
         &Value::Object(req.exif_snapshot),
         &Value::Object(req.lr_develop_settings),
         &Value::Object(req.lr_metadata),
         &Value::Object(extra),
-    );
-    match row {
-        Ok(row) => (StatusCode::ACCEPTED, Json(row)).into_response(),
-        Err(e) => internal(e),
+    )
+}
+
+/// Most photos one batch may carry.
+pub const PHOTO_BATCH_MAX: usize = 500;
+
+#[derive(Deserialize)]
+struct PhotoBatchReq {
+    schema_version: String,
+    photos: Vec<Value>,
+}
+
+/// Many photos in one call (`bridge-photo-batch-v1`): a Shoot of 2,000 photos took 2,000 calls
+/// through Lightroom's HTTP layer. All are checked first — one invalid photo refuses the batch,
+/// naming its index — then stored.
+async fn register_photos(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let req: PhotoBatchReq = match parse(body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = expect_schema(&req.schema_version, "bridge-photo-batch-v1") {
+        return resp;
     }
+    if req.photos.len() > PHOTO_BATCH_MAX {
+        return error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("at most {PHOTO_BATCH_MAX} photos per batch"),
+        );
+    }
+    let mut checked = Vec::with_capacity(req.photos.len());
+    for (i, photo) in req.photos.into_iter().enumerate() {
+        match checked_photo(photo) {
+            Ok(p) => checked.push(p),
+            Err(_) => {
+                return error(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    format!("photo {i} is not a valid bridge-photo-v1"),
+                )
+            }
+        }
+    }
+    let mut stored = Vec::with_capacity(checked.len());
+    for p in checked {
+        match store_photo(&state, p) {
+            Ok(row) => {
+                stored.push(json!({ "lr_catalog_uuid": row.lr_catalog_uuid, "status": row.status }))
+            }
+            Err(e) => return internal(e),
+        }
+    }
+    (StatusCode::ACCEPTED, Json(json!({ "photos": stored }))).into_response()
 }
 
 async fn photo_state(State(state): State<Shared>, Path(uuid): Path<String>) -> Response {
@@ -276,8 +337,69 @@ fn queue_job(state: &AppState, kind: &str, schema: &str, body: Value) -> Respons
     accept_job(state, kind, Value::Object(req.rest), &uuids)
 }
 
+/// A train request. The Bridge decides which photos are Accepted (ADR 013 update): those
+/// carrying the Marker — the request's, else the retrained profile's — by the rating and label
+/// the plugin registered, joined with any list an older plugin still sends.
 async fn queue_train(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
-    queue_job(&state, "train", "bridge-train-v1", body)
+    let req: JobReq = match parse(body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = expect_schema(&req.schema_version, "bridge-train-v1") {
+        return resp;
+    }
+    let mut rest = req.rest;
+    let marker = match Marker::parse(rest.get("accepted_marker")) {
+        Ok(Some(m)) => Some(m),
+        Ok(None) if rest.get("accepted_marker").is_some_and(|v| !v.is_null()) => None,
+        Ok(None) => profile_marker(&state, rest.get("profile_id").and_then(Value::as_str)).await,
+        Err(msg) => {
+            return error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("accepted_marker: {msg}"),
+            )
+        }
+    };
+    let uuids = match checked_uuids(&state, req.lr_catalog_uuids) {
+        Ok(u) => u,
+        Err(resp) => return resp,
+    };
+    // The sent list stays as it is (tolerant reader); the marker's photos are added.
+    let mut accepted: Vec<Value> = rest
+        .get("accepted_lr_catalog_uuids")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if let Some(marker) = &marker {
+        let db = state.db();
+        for uuid in &uuids {
+            let Ok(Some(photo)) = db.photo(uuid) else {
+                continue;
+            };
+            let m = &photo.lr_metadata;
+            let carries = marker.accepts(m["color_label"].as_str(), m["rating"].as_i64());
+            if carries && !accepted.iter().any(|v| v.as_str() == Some(uuid)) {
+                accepted.push(json!(uuid));
+            }
+        }
+    }
+    if accepted.is_empty() {
+        rest.remove("accepted_lr_catalog_uuids");
+    } else {
+        rest.insert("accepted_lr_catalog_uuids".into(), Value::Array(accepted));
+    }
+    accept_job(&state, "train", Value::Object(rest), &uuids)
+}
+
+/// The stored Marker of a profile (none when unknown or broken).
+async fn profile_marker(state: &AppState, profile_id: Option<&str>) -> Option<Marker> {
+    let id = profile_id?;
+    let profiles = state.engine.profiles().await.ok()?;
+    let profile = profiles
+        .as_array()?
+        .iter()
+        .find(|p| p["profile_id"].as_str() == Some(id))?;
+    Marker::lenient(profile.get("accepted_marker"))
 }
 
 async fn queue_edit(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
@@ -354,51 +476,64 @@ async fn profiles(State(state): State<Shared>) -> Response {
 }
 
 #[derive(Deserialize)]
-struct StatesReq {
-    photos: Vec<StatePhoto>,
-}
-
-#[derive(Deserialize)]
-struct StatePhoto {
-    uuid: String,
-    format_type: calotype_edit::sliders::FormatType,
+struct ShootQuery {
+    path: String,
     #[serde(default)]
-    settings: Value,
+    profile_id: Option<String>,
 }
 
-/// The window's Shoot: per photo `open`, `applied` or `corrected`, from the photo's current
-/// settings (read by the plugin) against Calotype's results, and (`profiles`) the profile of
-/// its latest result. `unknown` and no profiles on the server engine.
-async fn photo_states(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
-    let req: StatesReq = match parse(body) {
-        Ok(r) => r,
-        Err(resp) => return resp,
-    };
-    if req.photos.len() > 20_000 {
-        return error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "at most 20,000 photos per call",
-        );
-    }
-    let photos: Vec<_> = req
-        .photos
-        .into_iter()
-        .map(|p| (p.uuid, p.settings, p.format_type))
-        .collect();
-    let states = match state.engine.photo_states(&photos) {
-        None => vec![("unknown", None); photos.len()],
-        Some(Ok(states)) => states,
-        Some(Err(e)) => return internal(e),
-    };
-    let mut by_state = Map::new();
-    let mut by_profile = Map::new();
-    for ((uuid, _, _), (s, profile)) in photos.iter().zip(states) {
-        by_state.insert(uuid.clone(), json!(s));
-        if let Some(p) = profile {
-            by_profile.insert(uuid.clone(), json!(p));
+/// A Shoot's failure as the window gets it: a status, a short text, a fixed code.
+fn shoot_failure(e: crate::shoot::ShootError) -> Response {
+    use crate::automation::ChannelError;
+    use crate::shoot::ShootError;
+    let (status, code) = match &e {
+        ShootError::Lightroom(ChannelError::NotConnected) => {
+            (StatusCode::SERVICE_UNAVAILABLE, "lightroom_not_connected")
         }
+        ShootError::Lightroom(ChannelError::Timeout(_)) => {
+            (StatusCode::GATEWAY_TIMEOUT, "lightroom_timeout")
+        }
+        ShootError::Lightroom(ChannelError::Failed(_)) => {
+            (StatusCode::BAD_GATEWAY, "lightroom_failed")
+        }
+        ShootError::Engine(v) => match v {
+            crate::engine::ViewError::NotOnServerEngine => (StatusCode::CONFLICT, v.code()),
+            crate::engine::ViewError::Failed(_) => (StatusCode::INTERNAL_SERVER_ERROR, v.code()),
+        },
+        ShootError::UnknownProfile => (StatusCode::NOT_FOUND, "profile_not_found"),
+    };
+    (
+        status,
+        Json(json!({ "error": e.to_string(), "code": code })),
+    )
+        .into_response()
+}
+
+/// A Shoot's Photos with their state (open / applied / accepted / corrected), read from its
+/// Workspace by the Bridge itself.
+async fn shoot_photos(
+    State(state): State<Shared>,
+    axum::extract::Query(q): axum::extract::Query<ShootQuery>,
+) -> Response {
+    match crate::shoot::photos(&state, &q.path).await {
+        Ok(photos) => Json(json!({ "path": q.path, "photos": photos })).into_response(),
+        Err(e) => shoot_failure(e),
     }
-    Json(json!({ "states": by_state, "profiles": by_profile })).into_response()
+}
+
+/// What a Profile would learn from a Shoot: per Photo it teaches or why not — the rule
+/// training uses.
+async fn shoot_plan(
+    State(state): State<Shared>,
+    axum::extract::Query(q): axum::extract::Query<ShootQuery>,
+) -> Response {
+    let Some(profile_id) = q.profile_id else {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, "profile_id is required");
+    };
+    match crate::shoot::learning_plan(&state, &q.path, &profile_id).await {
+        Ok(plan) => Json(plan).into_response(),
+        Err(e) => shoot_failure(e),
+    }
 }
 
 /// A profile id goes into the server's URL: only a UUID's characters, nothing that could
@@ -453,6 +588,12 @@ async fn update_profile(
 ) -> Response {
     if let Err(resp) = checked_profile_id(&profile_id) {
         return resp;
+    }
+    if let Err(msg) = Marker::parse(body.get("accepted_marker")) {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("accepted_marker: {msg}"),
+        );
     }
     forwarded(state.engine.update_profile(&profile_id, &body).await)
 }
@@ -538,6 +679,24 @@ async fn plugin_enqueue(State(state): State<Shared>, Json(body): Json<Value>) ->
     {
         Ok(cmd) => (StatusCode::ACCEPTED, Json(cmd)).into_response(),
         Err(msg) => error(StatusCode::UNPROCESSABLE_ENTITY, msg),
+    }
+}
+
+/// The plugin reports how far a running command is (at most once a second).
+async fn plugin_progress(
+    State(state): State<Shared>,
+    Path(id): Path<u64>,
+    Json(body): Json<Value>,
+) -> Response {
+    if !body.is_object() {
+        return error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "progress must be an object",
+        );
+    }
+    match state.automation.set_progress(id, body) {
+        Some(_) => StatusCode::NO_CONTENT.into_response(),
+        None => error(StatusCode::NOT_FOUND, "unknown command"),
     }
 }
 

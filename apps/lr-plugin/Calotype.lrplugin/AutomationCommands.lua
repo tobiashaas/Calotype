@@ -8,12 +8,14 @@ run only when the channel says tests are on ("automation": true). ]]
 
 local LrApplication = import "LrApplication"
 local LrApplicationView = import "LrApplicationView"
+local LrDate = import "LrDate"
 local LrDevelopController = import "LrDevelopController"
 local LrProgressScope = import "LrProgressScope"
 local LrStringUtils = import "LrStringUtils"
 local LrTasks = import "LrTasks"
 
 local Actions = require "Actions"
+local BridgeClient = require "BridgeClient"
 local Fresh = require "Fresh"
 local LookPresets = require "LookPresets"
 local Json = require "Json"
@@ -44,8 +46,45 @@ local function photosByUuid(catalog, uuids)
   return photos, missing
 end
 
+--- The channel command being run (its id), so its progress reaches the window.
+local running = nil
+local PROGRESS_EVERY = 1 -- seconds between progress reports to the Bridge
+
 local function progressScope(title)
-  return LrProgressScope { title = "Calotype (automation): " .. title }
+  local scope = LrProgressScope { title = "Calotype: " .. title }
+  local id = running
+  if not id then return scope end
+  -- Lightroom's own progress bar, mirrored to the Bridge for the window (throttled).
+  local state, last = Json.object({}), 0
+  local function report(force)
+    local now = LrDate.currentTime()
+    if not force and now - last < PROGRESS_EVERY then return end
+    last = now
+    BridgeClient.pluginProgress(id, state)
+  end
+  return setmetatable({
+    setCaption = function(_, caption)
+      scope:setCaption(caption)
+      state.caption = caption
+      report(false)
+    end,
+    setPortionComplete = function(_, done, total)
+      scope:setPortionComplete(done, total)
+      state.done, state.total = done, total
+      report(false)
+    end,
+    setIndeterminate = function(_)
+      scope:setIndeterminate()
+      state.done, state.total = nil, nil
+      report(true)
+    end,
+  }, {
+    __index = function(_, key)
+      local value = scope[key]
+      if type(value) == "function" then return function(_, ...) return value(scope, ...) end end
+      return value
+    end,
+  })
 end
 
 -- Result tables of Actions contain only plain values; copy what a test needs.
@@ -502,11 +541,6 @@ function Commands.folders(catalog)
   return Json.object({ catalog = catalog:getPath(), folders = out })
 end
 
---- Develop keys a photo's state is read from (the sliders Calotype sets + white balance).
-local STATE_KEYS = { "Exposure2012", "Contrast2012", "Highlights2012", "Shadows2012", "Whites2012",
-  "Blacks2012", "Temperature", "Tint", "IncrementalTemperature", "IncrementalTint", "Vibrance",
-  "Saturation", "WhiteBalance" }
-
 local function findFolder(catalog, path)
   local function walk(folders)
     for _, folder in ipairs(folders) do
@@ -519,11 +553,13 @@ local function findFolder(catalog, path)
 end
 
 --- A Shoot's photos (the folder's own, not its subfolders'), in capture order: uuid, file
---- name, format, rating, pick, colour label, capture time and the develop keys its state is
---- read from.
+--- name, format, rating, pick, colour label, capture time and the develop keys args.keys names
+--- (the Bridge asks with the keys a photo's state is read from).
 function Commands.folder_photos(catalog, args)
   local folder = findFolder(catalog, args.path)
   if not folder then error("no folder " .. tostring(args.path)) end
+  -- The Bridge names the develop keys a photo's state is read from (Rust owns the list).
+  local keys = type(args.keys) == "table" and args.keys or {}
   local photos = folder:getPhotos(false)
   local raw = catalog:batchGetRawMetadata(photos, { "uuid", "fileFormat", "rating", "pickStatus",
     "dateTimeOriginal", "isVirtualCopy", "colorNameForLabel" })
@@ -533,7 +569,7 @@ function Commands.folder_photos(catalog, args)
     local m, f = raw[photo] or {}, names[photo] or {}
     local all = photo:getDevelopSettings() or {}
     local settings = Json.object({})
-    for _, k in ipairs(STATE_KEYS) do settings[k] = all[k] end
+    for _, k in ipairs(keys) do settings[k] = all[k] end
     out[#out + 1] = Json.object({
       uuid = m.uuid, name = f.fileName, copy_name = f.copyName, file_format = m.fileFormat,
       format_type = PhotoData.formatType(m.fileFormat), rating = m.rating, pick_status = m.pickStatus,
@@ -590,7 +626,9 @@ function Commands.run(catalog, command, channel)
     return false, Json.object({ error = "unknown command " .. tostring(name) })
   end
   local args = type(command.args) == "table" and command.args or {}
+  running = channel and command.id or nil
   local ok, result = pcall(handler, catalog, args)
+  running = nil
   if not ok then return false, Json.object({ error = tostring(result) }) end
   return true, result
 end

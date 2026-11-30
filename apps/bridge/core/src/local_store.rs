@@ -43,8 +43,15 @@ pub struct StoredProfile {
 }
 
 impl StoredProfile {
-    /// The server's `ProfileResponse`, so the plugin cannot tell the engines apart.
+    /// The server's `ProfileResponse`, so the plugin cannot tell the engines apart — plus what
+    /// only the local engine knows: how many photos it learned from and its maturity.
     pub fn response(&self) -> Value {
+        let learned = self
+            .model
+            .as_ref()
+            .and_then(|m| m.get("n_samples"))
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
         serde_json::json!({
             "profile_id": self.id,
             "name": self.name,
@@ -56,6 +63,8 @@ impl StoredProfile {
             "model_artifact_key": self.model.as_ref().map(|_| format!("local/{}", self.id)),
             "failure_reason": self.failure_reason,
             "accepted_marker": self.accepted_marker,
+            "learned_photos": learned,
+            "maturity": learned.map(crate::maturity::of),
         })
     }
 }

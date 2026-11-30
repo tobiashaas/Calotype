@@ -70,6 +70,11 @@ paths:
   /v1/jobs/train:
     post:
       operationId: queueTrainJob
+      description: >-
+        The Bridge decides the Accepted photos: those carrying the Marker (the request's
+        accepted_marker, else the retrained profile's) by the rating and colour label registered
+        with them, added to any accepted_lr_catalog_uuids sent. A Marker that cannot work (a
+        rating without min 1-5, a label without colour) is refused with 422.
       security: [{ token: [] }]
       requestBody:
         required: true
@@ -134,6 +139,63 @@ paths:
               schema: { $ref: "#/components/schemas/JobState" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { description: Unknown job }
+  /v1/photos/batch:
+    post:
+      operationId: registerPhotos
+      summary: Register many photos in one call (bridge-photo-batch-v1, at most 500)
+      description: >-
+        Each photo as in `POST /v1/photos`. All are checked first: one invalid photo refuses the
+        batch (422 naming its index) before any is stored.
+      security: [{ token: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [schema_version, photos]
+              properties:
+                schema_version: { type: string, enum: [bridge-photo-batch-v1] }
+                photos: { type: array, maxItems: 500, items: { type: object, additionalProperties: true } }
+      responses:
+        "202":
+          description: Stored; per photo its uuid and queue state
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  photos:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        lr_catalog_uuid: { type: string }
+                        status: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { description: More than 500 photos }
+        "422": { description: A photo is not a valid bridge-photo-v1 }
+  /v1/plugin/commands/{id}/progress:
+    post:
+      operationId: postPluginCommandProgress
+      summary: The plugin reports how far a running command is (at most once a second)
+      security: [{ token: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                done: { type: number }
+                total: { type: number }
+                caption: { type: string }
+      responses:
+        "204": { description: Stored (ignored once the command is done) }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: Unknown command }
   /v1/plugin/next:
     get:
       operationId: pluginNextCommand
@@ -220,6 +282,85 @@ paths:
               schema: { $ref: "#/components/schemas/PluginCommand" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { description: Unknown command }
+  /v1/shoots/photos:
+    get:
+      operationId: shootPhotos
+      summary: A Shoot's Photos with their state, read from its Workspace by the Bridge
+      description: >-
+        The Bridge asks the Workspace (the open Lightroom catalog, through the plugin channel)
+        for the folder's Photos with the develop keys Rust names, and decides each Photo's state
+        with the engine's results and the profiles' Markers (ADR 013 update 2026-11-30). Local
+        engine only.
+      security: [{ token: [] }]
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The Photos in capture order
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { type: string }
+                  photos:
+                    type: array
+                    items:
+                      type: object
+                      required: [uuid, state]
+                      properties:
+                        uuid: { type: string }
+                        name: { type: string, nullable: true }
+                        copy_name: { type: string, nullable: true }
+                        file_format: { type: string, nullable: true }
+                        format_type: { type: string, enum: [raw, jpeg_tiff], nullable: true }
+                        rating: { type: integer, nullable: true }
+                        pick_status: { type: integer, nullable: true }
+                        label: { type: string, nullable: true }
+                        virtual_copy: { type: boolean }
+                        captured: { type: number, nullable: true }
+                        state: { type: string, enum: [open, applied, accepted, corrected, unsupported] }
+                        profile_id: { type: string, nullable: true, description: "profile of Calotype's latest result" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { description: "Server engine (code not_on_server_engine)" }
+        "502": { description: "Lightroom refused (code lightroom_failed)" }
+        "503": { description: "Lightroom not connected (code lightroom_not_connected)" }
+        "504": { description: "Lightroom did not answer in time (code lightroom_timeout)" }
+  /v1/shoots/plan:
+    get:
+      operationId: learningPlan
+      summary: What a Profile would learn from a Shoot — the rule training uses
+      security: [{ token: [] }]
+      parameters:
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: profile_id, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Per Photo none (it teaches) or why not; counts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  profile_id: { type: string }
+                  learns: { type: integer }
+                  skipped:
+                    type: object
+                    additionalProperties: { type: integer }
+                  photos:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        uuid: { type: string }
+                        skip:
+                          type: string
+                          nullable: true
+                          enum: [still_calotypes, no_slider, other_format, not_prepared]
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: "Unknown profile (code profile_not_found)" }
+        "409": { description: "Server engine (code not_on_server_engine)" }
+        "503": { description: "Lightroom not connected (code lightroom_not_connected)" }
   /v1/status:
     get:
       operationId: bridgeStatus
@@ -260,7 +401,11 @@ paths:
       security: [{ token: [] }]
       responses:
         "200":
-          description: Same payload as the server's `GET /v1/profiles`
+          description: >-
+            Same payload as the server's `GET /v1/profiles`. The local engine adds per profile
+            `learned_photos` (photos its model learned from) and `maturity` — {stage: learning |
+            usable | good | mature, learned, next_at, next_stage, marks: [[count, stage]],
+            mature_at, retrain_every}, stages measured on a learning curve (maturity.rs).
           content:
             application/json:
               schema: { type: array, items: { type: object, additionalProperties: true } }
@@ -332,6 +477,10 @@ components:
         result: { nullable: true, description: "The plugin's answer (folders: { catalog, folders: [{ id, parent, depth, name, path, photos }] })" }
         created_at: { type: integer }
         finished_at: { type: integer, nullable: true }
+        progress:
+          type: object
+          nullable: true
+          description: While running, what the plugin last reported (done, total, caption)
     BridgePhotoV1:
       type: object
       additionalProperties: true

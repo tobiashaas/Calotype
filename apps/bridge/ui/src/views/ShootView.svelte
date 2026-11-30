@@ -4,8 +4,10 @@
   // and applying a Profile. Everything goes through the plugin channel or the Bridge.
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
-  import { api, carriesMarker, type Folder, type PhotoState, type Profile, type ShootPhoto } from "../lib/api";
+  import { api, type Folder, type Profile, type Progress, type ShootPhoto } from "../lib/api";
   import FinishDialog from "./FinishDialog.svelte";
+  import { finishedShoots, type Finished } from "../lib/finished.svelte";
+  import ProgressBar from "../lib/ProgressBar.svelte";
   import { t } from "../lib/strings";
 
   let { folder, onback }: { folder: Folder; onback: () => void } = $props();
@@ -14,8 +16,6 @@
   const BATCH = 24;
 
   let photos = $state<ShootPhoto[] | null>(null);
-  let states = $state<Record<string, PhotoState>>({});
-  let lastProfile = $state<Record<string, string>>({});
   let finishing = $state(false);
   let thumbs = $state<Record<string, string>>({});
   let profiles = $state<Profile[]>([]);
@@ -24,34 +24,24 @@
   let anchor: number | null = null;
   let error = $state<string | null>(null);
   let busy = $state<string | null>(null);
+  let progress = $state<Progress | null>(null);
   let notice = $state<string | null>(null);
 
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
-  const stateOf = (uuid: string): PhotoState => states[uuid] ?? "unknown";
-  /** What the grid shows: `applied` becomes `accepted` when the photo carries the marker of
-   *  the profile that made its result. */
-  function shown(p: ShootPhoto): string {
-    const s = stateOf(p.uuid);
-    if (s !== "applied") return s;
-    const marker = profiles.find((x) => x.profile_id === lastProfile[p.uuid])?.accepted_marker;
-    return carriesMarker(marker, p) ? "accepted" : s;
-  }
+  /** The state the Bridge decided for this Photo. */
+  const shown = (p: ShootPhoto): string => p.state;
   const counts = $derived.by(() => {
     const c: Record<string, number> = {};
     for (const p of photos ?? []) c[shown(p)] = (c[shown(p)] ?? 0) + 1;
     return c;
   });
-  const openUuids = $derived((photos ?? []).filter((p) => stateOf(p.uuid) === "open").map((p) => p.uuid));
+  const openUuids = $derived((photos ?? []).filter((p) => p.state === "open").map((p) => p.uuid));
   const target = $derived(selected.size > 0 ? [...selected] : openUuids);
   const profile = $derived(profiles.find((p) => p.profile_id === profileId));
 
   async function load() {
     try {
-      const r = await api.folderPhotos(folder.path);
-      photos = r.photos;
-      const st = await api.photoStates(r.photos);
-      states = st.states;
-      lastProfile = st.profiles;
+      photos = (await api.shoot(folder.path)).photos;
       error = null;
     } catch (e) {
       error = message(e);
@@ -73,9 +63,11 @@
     loadProfiles();
   });
 
-  async function finished(text: string) {
+  const finishedHere = $derived(finishedShoots[folder.path]);
+
+  async function finished(done: Finished | null) {
     finishing = false;
-    notice = text;
+    if (done) finishedShoots[folder.path] = done;
     await loadProfiles();
     await load();
   }
@@ -152,7 +144,8 @@
     busy = t.shoot.applying(profile.name);
     notice = null;
     try {
-      const r = await api.apply(profile.profile_id, uuids);
+      progress = null;
+      const r = await api.apply(profile.profile_id, uuids, (p) => (progress = p));
       notice = [r.title, r.text].filter(Boolean).join(" — ");
       for (const u of uuids) delete thumbs[u];
       selected = new Set();
@@ -175,7 +168,15 @@
     <nav class="tabs" aria-label="Shoot">
       <span class="tab active">{t.shoot.tabs.photos}</span>
     </nav>
-    {#if photos && photos.length > 0 && profiles.length > 0}
+    {#if finishedHere}
+      <span class="finished" title={t.shoot.finishedBy(finishedHere.profileName, finishedHere.version)}>
+        ✓ {t.shoot.finished}
+        <small>{t.shoot.finishedBy(finishedHere.profileName, finishedHere.version)}</small>
+      </span>
+      {#if photos && photos.length > 0 && profiles.length > 0}
+        <button class="ghost" onclick={() => (finishing = true)} disabled={!!busy}>{t.shoot.again}</button>
+      {/if}
+    {:else if photos && photos.length > 0 && profiles.length > 0}
       <button class="finish" onclick={() => (finishing = true)} disabled={!!busy}>{t.shoot.finish}</button>
     {/if}
   </div>
@@ -191,7 +192,7 @@
   {:else}
     <div class="tools">
       <p class="legend">
-        {#each ["open", "applied", "accepted", "corrected", "unknown"] as s (s)}
+        {#each ["open", "applied", "accepted", "corrected", "unsupported"] as s (s)}
           {#if counts[s]}
             <span><i class="dot {s}"></i>{t.shoot.legend(counts[s], t.shoot.state[s])}</span>
           {/if}
@@ -217,7 +218,7 @@
         </button>
       </div>
     </div>
-    {#if busy}<p class="busy" role="status">{busy}</p>{/if}
+    {#if busy}<ProgressBar label={busy} {progress} />{/if}
     {#if notice}<p class="notice" role="status">{notice}</p>{/if}
     <p class="hint">{t.shoot.hint}</p>
 
@@ -247,7 +248,7 @@
 </section>
 
 {#if finishing && photos}
-  <FinishDialog {photos} {states} {lastProfile} {profiles} onclose={() => (finishing = false)} ondone={finished} />
+  <FinishDialog path={folder.path} {photos} {profiles} onclose={() => (finishing = false)} ondone={finished} />
 {/if}
 
 <style>
@@ -276,6 +277,17 @@
   }
   .finish:hover:not(:disabled) { background: var(--accent); color: var(--accent-ink); }
   .finish:disabled { opacity: 0.45; cursor: default; }
+  .finished {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 6px 14px;
+    border-radius: var(--radius-sm);
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 600;
+  }
+  .finished small { font-weight: 400; opacity: 0.8; font-size: 12px; }
   .tab { padding: 4px 12px; border-radius: 999px; color: var(--text-dim); }
   .tab.active { background: var(--surface-2); color: var(--text); }
   .tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
@@ -297,7 +309,7 @@
   .primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
   .primary:disabled { opacity: 0.45; cursor: default; }
   .hint { margin: 10px 0 14px; color: var(--text-faint); font-size: 12px; }
-  .busy, .notice {
+  .notice {
     margin: 12px 0 0;
     padding: 10px 14px;
     border-radius: var(--radius-sm);
@@ -305,7 +317,6 @@
     border: 1px solid var(--line);
     font-size: 13px;
   }
-  .busy { color: var(--warn); }
   .grid {
     list-style: none;
     margin: 0;
@@ -334,7 +345,7 @@
   .dot.applied { background: var(--accent); }
   .dot.corrected { background: var(--ok); }
   .dot.accepted { background: var(--ok); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 35%, transparent); }
-  .dot.unknown { background: transparent; border: 1px solid var(--text-faint); }
+  .dot.unsupported { background: transparent; border: 1px solid var(--text-faint); }
   .note { padding: 16px; border: 1px dashed var(--line); border-radius: var(--radius); color: var(--text-faint); }
   .error { color: var(--bad); }
 </style>
