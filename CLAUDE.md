@@ -367,7 +367,8 @@ Ten jobs on push/PR to `main` (the branch itself does not trigger CI — run the
 | 010 | Restore is the one place Calotype writes pixels: developed input, Restored file next to the original, local, never unasked, last step; Denoise only if it beats Lightroom's |
 | 011 | The window's UI is Svelte 5 + TypeScript (Vite) in Tauri; logic stays in Rust behind the Bridge's local API |
 | 012 | The Library is a public GitHub repo (pull requests, upload relay for photographers without GitHub); sharing opt-in per item, CC BY 4.0; Exchange files from the first release |
-| 013 | Two seams carry the port: `Engine` (`RemoteEngine` = server path, `LocalEngine` = Rust; same job through both = parity check) and `Workspace` (Lightroom catalog + plugin channel, or folder + sidecars); `edit` (no I/O), `Models`, `Store` behind them |
+| 013 | Two seams carry the port: `Engine` (`RemoteEngine` = server path, `LocalEngine` = Rust; same job through both = parity check) and `Workspace` (Lightroom catalog + plugin channel, or folder + sidecars); `edit` (no I/O), `Models`, `Store` behind them. Update 2026-11-30: `Workspace` comes in phase 2; Photo state and learning plan only in Rust; new features local engine only |
+| 014 | Shoots live in folders or Lightroom, no Calotype catalog format: add / copy / move into a root folder, RAW only for now, XMP sidecars, per-run backup + undo, hand-over to Lightroom (then Lightroom is master), one list with a Cover per Shoot |
 
 Full docs in `docs/adr/`.
 

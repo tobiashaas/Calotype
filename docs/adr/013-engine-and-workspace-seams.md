@@ -63,3 +63,24 @@ The window is a second client of the Bridge's local API next to the plugin, cont
 - Order: (1) introduce `Engine` with `RemoteEngine` only — a refactor, no behaviour change;
   (2) freeze the yardstick; (3) build `edit` piece by piece with parity tests; (4) switch on
   `LocalEngine`; then `Workspace` and the window's API.
+
+## Update 2026-11-30 — the Workspace seam comes now; review of the Bridge's seams
+
+- **`Workspace` is built in phase 2, with both adapters** (ADR 014: Shoots in folders or
+  Lightroom, import, hand-over). It no longer waits for phase 8.
+- **Photo state** (open, applied by Calotype, accepted, corrected) and the **learning plan**
+  (which Photos a Profile learns from, and why the others are skipped) are computed once in
+  Rust. The window gets finished answers. The plugin delivers raw data only: the develop keys
+  Rust asks for, plus rating and label. The accepted-marker rule moves from `Markers.lua` and
+  the window into the Bridge, also for training from Lightroom's menu.
+- **The Bridge asks Lightroom itself** for a Shoot's Photos (the window calls one route).
+  Training from the window starts the job in the Bridge instead of going round through the
+  plugin. Apply from the window still goes through the plugin until the "compute" and
+  "write" halves (masks, snapshot, crop, fresh start) are split.
+- **New features run in the local engine only.** The server engine answers them with an
+  explicit "not available on the server engine" failure code instead of an empty answer. It
+  stays for culling until the culling port (phase 4).
+- **Later, in this order:** split `Engine`'s job run from its read view and profile upkeep;
+  then one catalog for the plugin channel's commands (names, arguments, result shapes, window or
+  test), checked by Rust, Lua and the window. Each one's exact shape is decided when it is built.
+
