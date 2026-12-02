@@ -138,6 +138,7 @@ export const t = {
     lightroom_not_connected: "Lightroom ist nicht verbunden. Öffne Lightroom Classic mit dem Calotype-Plugin.",
     lightroom_timeout: "Lightroom hat nicht rechtzeitig geantwortet.",
     lightroom_failed: "Lightroom konnte das nicht ausführen.",
+    invalid_request: "Die Anfrage war unvollständig.",
     processing_error: "Bei der Verarbeitung ist ein Fehler aufgetreten.",
   } as Record<string, string>,
   error: "Fehler",

@@ -19,12 +19,10 @@ use calotype_edit::sliders::{FormatType, Sliders};
 use calotype_edit::Settings;
 use calotype_models::faces::YuNet;
 use calotype_models::features::{histstats_face_v2, FaceFinder};
-use reqwest::StatusCode;
 use serde_json::{json, Value};
 
-use crate::api_client::ServerAnswer;
 use crate::db::JobRow;
-use crate::engine::{PhotoInput, Prepared, Step};
+use crate::engine::{PhotoInput, Prepared, ProfileAnswer, Step};
 use crate::local_store::{LocalStore, StoredJob};
 
 /// Rust's features differ slightly from Python's (resamplers): a version of their own, so they
@@ -75,10 +73,6 @@ pub struct LocalEngine {
 
 fn lock(m: &Mutex<LocalStore>) -> MutexGuard<'_, LocalStore> {
     m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-fn answer(status: StatusCode, body: Value) -> ServerAnswer {
-    ServerAnswer { status, body }
 }
 
 fn failed(reason: impl Into<String>, code: Option<&str>) -> Step {
@@ -413,39 +407,24 @@ impl LocalEngine {
         request: &Value,
         photo_ids: &[String],
     ) -> std::result::Result<(String, bool), Step> {
+        let request = TrainRequest::read(request);
         let store = lock(&self.inner.store);
-        let accepted = strings(request.get("accepted_lr_catalog_uuids"));
-        let untouched = request
-            .get("untouched")
-            .cloned()
-            .filter(Value::is_object)
-            .unwrap_or(json!({}));
-        let (profile_id, retrain) = match request.get("profile_id").and_then(Value::as_str) {
+        let (profile_id, retrain) = match &request.profile_id {
             Some(id) => match store.profile(id) {
                 Ok(Some(p)) if !p.deleted => (p.id, true),
-                Ok(_) => return Err(failed("HTTP 404: profile not found", None)),
+                Ok(_) => return Err(failed("profile not found", Some("profile_not_found"))),
                 Err(e) => return Err(Step::Later(e.to_string())),
             },
             None => {
                 let id = uuid::Uuid::new_v4().to_string();
-                let text = |k: &str, d: &str| {
-                    request
-                        .get(k)
-                        .and_then(Value::as_str)
-                        .unwrap_or(d)
-                        .to_owned()
-                };
                 if let Err(e) = store.create_profile(
                     &id,
-                    &text("profile_name", "Profile"),
-                    &text("genre", "general"),
-                    &text("format_type", "raw"),
-                    &text("color_type", "color"),
-                    request
-                        .get("base_preset")
-                        .filter(|v| v.is_object())
-                        .unwrap_or(&json!({})),
-                    request.get("accepted_marker").filter(|v| v.is_object()),
+                    &request.profile_name,
+                    &request.genre,
+                    &request.format_type,
+                    &request.color_type,
+                    &request.base_preset,
+                    request.accepted_marker.as_ref(),
                 ) {
                     return Err(Step::Later(e.to_string()));
                 }
@@ -453,11 +432,17 @@ impl LocalEngine {
             }
         };
         if retrain {
-            if let Some(marker) = request.get("accepted_marker").filter(|v| v.is_object()) {
+            if let Some(marker) = &request.accepted_marker {
                 store.set_profile_marker(&profile_id, Some(marker)).ok();
             }
         }
-        if let Err(e) = store.add_train_job(job_id, &profile_id, photo_ids, &untouched, &accepted) {
+        if let Err(e) = store.add_train_job(
+            job_id,
+            &profile_id,
+            photo_ids,
+            &request.untouched,
+            &request.accepted,
+        ) {
             return Err(Step::Later(e.to_string()));
         }
         Ok((profile_id, retrain))
@@ -469,7 +454,7 @@ impl LocalEngine {
             Some(id) => {
                 let profile = match lock(&self.inner.store).profile(id) {
                     Ok(Some(p)) if !p.deleted => p,
-                    Ok(_) => return Err(failed("HTTP 422: profile not found", None)),
+                    Ok(_) => return Err(failed("profile not found", Some("profile_not_found"))),
                     Err(e) => return Err(Step::Later(e.to_string())),
                 };
                 let model: Option<Model> = profile
@@ -501,9 +486,8 @@ impl LocalEngine {
                         retouch: MaskStrengths::new(),
                     }),
                     _ => Err(failed(
-                        "HTTP 422: without a profile an edit job needs learn_from_edits and \
-                         format_type",
-                        None,
+                        "without a profile an edit job needs learn_from_edits and format_type",
+                        Some("invalid_request"),
                     )),
                 }
             }
@@ -536,19 +520,15 @@ impl LocalEngine {
         Ok(Value::Array(list.iter().map(|p| p.response()).collect()))
     }
 
-    pub fn update_profile(&self, profile_id: &str, body: &Value) -> Result<ServerAnswer> {
+    pub fn update_profile(&self, profile_id: &str, body: &Value) -> Result<ProfileAnswer> {
         let store = lock(&self.inner.store);
         let Some(profile) = store.profile(profile_id)?.filter(|p| !p.deleted) else {
-            return Ok(answer(
-                StatusCode::NOT_FOUND,
-                json!({"detail": "profile not found"}),
-            ));
+            return Ok(ProfileAnswer::NotFound);
         };
         if let Some(name) = body.get("name").and_then(Value::as_str) {
             if name.is_empty() || name.chars().count() > 256 {
-                return Ok(answer(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    json!({"detail": "name must be 1 to 256 characters"}),
+                return Ok(ProfileAnswer::Invalid(
+                    "name must be 1 to 256 characters".into(),
                 ));
             }
             store.rename_profile(profile_id, name)?;
@@ -558,19 +538,61 @@ impl LocalEngine {
             store.set_profile_marker(profile_id, (!removes).then_some(marker))?;
         }
         let updated = store.profile(&profile.id)?.expect("profile exists");
-        Ok(answer(StatusCode::OK, updated.response()))
+        Ok(ProfileAnswer::Profile(updated.response()))
     }
 
-    pub fn delete_profile(&self, profile_id: &str) -> Result<ServerAnswer> {
+    pub fn delete_profile(&self, profile_id: &str) -> Result<ProfileAnswer> {
         let store = lock(&self.inner.store);
         if store.profile(profile_id)?.is_none() {
-            return Ok(answer(
-                StatusCode::NOT_FOUND,
-                json!({"detail": "profile not found"}),
-            ));
+            return Ok(ProfileAnswer::NotFound);
         }
         store.delete_profile(profile_id)?;
-        Ok(answer(StatusCode::NO_CONTENT, Value::Null))
+        Ok(ProfileAnswer::Deleted)
+    }
+}
+
+/// A train request (`bridge-train-v1` without its photos), read once: every field the local
+/// engine acts on, with its default — the one place the request's keys are named.
+struct TrainRequest {
+    /// Retrain this Profile; none trains a new one.
+    profile_id: Option<String>,
+    profile_name: String,
+    genre: String,
+    format_type: String,
+    color_type: String,
+    /// The Look (a preset's settings) a new Profile keeps.
+    base_preset: Value,
+    accepted_marker: Option<Value>,
+    /// Placeholders: an Import preset's values that teach nothing.
+    untouched: Value,
+    /// The Accepted photos of this job.
+    accepted: Vec<String>,
+}
+
+impl TrainRequest {
+    fn read(request: &Value) -> Self {
+        let text = |k: &str, d: &str| {
+            request
+                .get(k)
+                .and_then(Value::as_str)
+                .unwrap_or(d)
+                .to_owned()
+        };
+        let object = |k: &str| request.get(k).filter(|v| v.is_object()).cloned();
+        TrainRequest {
+            profile_id: request
+                .get("profile_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            profile_name: text("profile_name", "Profile"),
+            genre: text("genre", "general"),
+            format_type: text("format_type", "raw"),
+            color_type: text("color_type", "color"),
+            base_preset: object("base_preset").unwrap_or(json!({})),
+            accepted_marker: object("accepted_marker"),
+            untouched: object("untouched").unwrap_or(json!({})),
+            accepted: strings(request.get("accepted_lr_catalog_uuids")),
+        }
     }
 }
 
@@ -840,6 +862,10 @@ fn run_edit(
                     row["kept_crop"] = json!(true);
                 }
                 outcome.push(row);
+            }
+            // Why the others got none: the plugin and folder mode need not guess.
+            for (photo_id, why) in &plan.no_result {
+                outcome.push(json!({ "photo_id": photo_id, "no_result": why.name() }));
             }
             for note in &plan.notes {
                 tracing::info!(job = %job_id, "{note}");

@@ -661,7 +661,8 @@ components:
           nullable: true
           description: |
             Only when the engine failed the job: why, as a code — no_examples,
-            profile_not_ready, too_few_photos, processing_error, not_supported (the local
+            profile_not_ready, too_few_photos, processing_error, profile_not_found,
+            invalid_request (a request the engine cannot act on), not_supported (the local
             engine has no culling yet); more may come. Older servers send none — then only
             last_error tells. Routes answer their own failures with a `code` in the error body:
             not_on_server_engine, profile_not_found, nothing_to_learn, lightroom_not_connected,

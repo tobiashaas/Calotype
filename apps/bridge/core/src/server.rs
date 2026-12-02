@@ -590,29 +590,20 @@ fn checked_profile_id(profile_id: &str) -> Result<(), Response> {
     }
 }
 
-/// The server's answer for the plugin: success as it is (204 without body), a rejection with
-/// its status and the server's `detail` as our `error`, a server failure as 502.
-fn forwarded(answer: Result<crate::api_client::ServerAnswer, reqwest::Error>) -> Response {
-    let answer = match answer {
-        Ok(a) => a,
-        Err(e) => return error(StatusCode::BAD_GATEWAY, format!("server API: {e}")),
-    };
-    if answer.status == reqwest::StatusCode::NO_CONTENT {
-        return StatusCode::NO_CONTENT.into_response();
-    }
-    let status = StatusCode::from_u16(answer.status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    if status.is_success() {
-        return (status, Json(answer.body)).into_response();
-    }
-    let detail = match &answer.body["detail"] {
-        Value::String(s) => s.clone(),
-        Value::Null => format!("server API answered {status}"),
-        other => other.to_string(),
-    };
-    if status.is_client_error() {
-        error(status, detail)
-    } else {
-        error(StatusCode::BAD_GATEWAY, format!("server API: {detail}"))
+/// An engine's answer on a Profile for the plugin and the window: the Profile, 204 for a
+/// delete, a refusal with its reason as our `error`, an engine failure as 502.
+fn profile_answer(answer: crate::engine::ProfileAnswer) -> Response {
+    use crate::engine::ProfileAnswer;
+    match answer {
+        ProfileAnswer::Profile(profile) => Json(profile).into_response(),
+        ProfileAnswer::Deleted => StatusCode::NO_CONTENT.into_response(),
+        ProfileAnswer::NotFound => error(StatusCode::NOT_FOUND, "profile not found"),
+        ProfileAnswer::Invalid(why) => error(StatusCode::UNPROCESSABLE_ENTITY, why),
+        ProfileAnswer::Refused { status, detail } => error(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+            detail,
+        ),
+        ProfileAnswer::Failed(why) => error(StatusCode::BAD_GATEWAY, format!("server API: {why}")),
     }
 }
 
@@ -631,7 +622,7 @@ async fn update_profile(
             format!("accepted_marker: {msg}"),
         );
     }
-    forwarded(state.engine.update_profile(&profile_id, &body).await)
+    profile_answer(state.engine.update_profile(&profile_id, &body).await)
 }
 
 /// Soft-delete a profile on the server (hidden from list and apply; nothing removed).
@@ -639,7 +630,7 @@ async fn delete_profile(State(state): State<Shared>, Path(profile_id): Path<Stri
     if let Err(resp) = checked_profile_id(&profile_id) {
         return resp;
     }
-    forwarded(state.engine.delete_profile(&profile_id).await)
+    profile_answer(state.engine.delete_profile(&profile_id).await)
 }
 
 // ---- automation (opt-in end-to-end test channel, see automation.rs) -------------
