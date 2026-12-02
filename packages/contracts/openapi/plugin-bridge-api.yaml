@@ -415,13 +415,15 @@ paths:
               required: [path]
               properties:
                 path: { type: string }
-                profile_id: { type: string, description: "None: the Shoot's own edits set the look" }
+                profile_id:
+                  type: string
+                  description: Without one the Shoot's own edits set the look
                 learn_from_edits: { type: boolean }
                 overwrite: { type: boolean }
                 straighten: { type: boolean }
                 consistent_series: { type: boolean }
       responses:
-        "202": { description: The edit job (as GET /v1/jobs/{job_id}) }
+        "202": { description: "The edit job, as GET /v1/jobs/{job_id} answers it" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { description: "Unknown profile (code profile_not_found)" }
         "409": { description: "A Lightroom Shoot (code not_a_folder_shoot) or nothing to edit (code nothing_to_apply)" }
