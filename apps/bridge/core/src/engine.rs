@@ -20,9 +20,9 @@ use crate::db::{JobRow, PhotoRow};
 pub struct PhotoInput {
     pub uuid: String,
     pub jpeg: Vec<u8>,
+    /// Its `exif_snapshot` is the whole camera record (`exif::camera_record`): the
+    /// Workspace's values completed from the file, the Measured colour temperature included.
     pub photo: PhotoRow,
-    /// The camera's measured colour temperature, read from the RAW (absent for other files).
-    pub measured_kelvin: Option<u32>,
 }
 
 /// What came of preparing a photo.
@@ -232,7 +232,7 @@ impl RemoteEngine {
     }
 
     async fn prepare(&self, input: PhotoInput) -> Prepared {
-        let metadata = upload_metadata(&input.uuid, input.photo, input.measured_kelvin);
+        let metadata = upload_metadata(&input.uuid, input.photo);
         match self.api.upload_photo(input.jpeg, &metadata).await {
             Ok(created) => Prepared::Ready(created.photo_id),
             Err(ApiError::Transient(msg)) => Prepared::Later(msg),
@@ -306,30 +306,14 @@ fn failure(e: ApiError) -> Step {
     }
 }
 
-/// The EXIF snapshot plus what the camera measured as colour temperature (read from the RAW;
-/// absent for files without one). Shoot calibration uses it as a feature for temperature.
-fn with_measured_light(exif: Value, light: Option<u32>) -> Value {
-    match (exif, light) {
-        (Value::Object(mut map), Some(kelvin)) => {
-            map.insert("wb_measured_kelvin".into(), json!(kelvin));
-            Value::Object(map)
-        }
-        (Value::Null, Some(kelvin)) => json!({ "wb_measured_kelvin": kelvin }),
-        (exif, _) => exif,
-    }
-}
-
 /// The upload metadata (photo-upload-v1): the plugin's extra fields, then the Bridge's own
 /// (they win over an extra field of the same name).
-fn upload_metadata(uuid: &str, photo: PhotoRow, light: Option<u32>) -> Value {
+fn upload_metadata(uuid: &str, photo: PhotoRow) -> Value {
     let mut metadata = photo.extra.as_object().cloned().unwrap_or_default();
     for (key, value) in [
         ("schema_version", json!("photo-upload-v1")),
         ("lr_catalog_uuid", json!(uuid)),
-        (
-            "exif_snapshot",
-            with_measured_light(photo.exif_snapshot, light),
-        ),
+        ("exif_snapshot", photo.exif_snapshot),
         ("lr_develop_settings", photo.lr_develop_settings),
         ("lr_metadata", photo.lr_metadata),
     ] {

@@ -68,6 +68,26 @@ pub fn camera_exposure(path: &Path) -> CameraExposure {
     from_file(&head, &mut far).unwrap_or_default()
 }
 
+/// What the camera recorded for the Photo at `path`, as one EXIF snapshot: what its Workspace
+/// already knows (`known` — Lightroom's metadata through the plugin; its values win) completed
+/// from the file itself (capture time, exposure settings, the Measured colour temperature).
+/// The one place a snapshot is put together — the outbox calls it before a Photo is prepared,
+/// so every engine and both Workspaces get the same keys.
+pub fn camera_record(path: &Path, known: &Value) -> Value {
+    let mut record = match snapshot(path) {
+        Value::Object(map) => map,
+        _ => Default::default(),
+    };
+    if let Some(known) = known.as_object() {
+        for (key, value) in known {
+            if !value.is_null() {
+                record.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    Value::Object(record)
+}
+
 /// The snapshot folder mode sends with a photo: only the keys the file has.
 pub fn snapshot(path: &Path) -> Value {
     let exposure = camera_exposure(path);
@@ -212,6 +232,22 @@ fn rational(tiff: &Parts, ifd: usize, tag: u16, signed: bool) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_camera_record_keeps_what_the_workspace_knows() {
+        // No such file: nothing to add, the Workspace's values stay, nulls left out.
+        let known =
+            json!({ "iso": 400, "lens": null, "date_time_original": "2026-06-14T15:00:00" });
+        let record = camera_record(Path::new("/nope/IMG_1.CR3"), &known);
+        assert_eq!(
+            record,
+            json!({ "iso": 400, "date_time_original": "2026-06-14T15:00:00" })
+        );
+        assert_eq!(
+            camera_record(Path::new("/nope/IMG_1.CR3"), &Value::Null),
+            json!({})
+        );
+    }
 
     /// A little-endian TIFF: IFD0 at 8 pointing to an Exif IFD with ISO, time, f-number, bias.
     fn tiff_raw() -> Vec<u8> {

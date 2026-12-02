@@ -300,16 +300,10 @@ impl LocalEngine {
                 Err(VectorError::NoFaceModel(e)) => return Prepared::Later(e),
                 Err(VectorError::Unreadable(e)) => return Prepared::Failed(e),
             };
-            let mut snapshot = input.photo.exif_snapshot.clone();
-            if let (Some(k), Some(map)) = (input.measured_kelvin, snapshot.as_object_mut()) {
-                map.insert("wb_measured_kelvin".into(), json!(k));
-            } else if let Some(k) = input.measured_kelvin {
-                snapshot = json!({ "wb_measured_kelvin": k });
-            }
             match lock(&inner.store).put_photo(
                 &input.uuid,
                 &input.photo.lr_develop_settings,
-                &snapshot,
+                &input.photo.exif_snapshot,
                 &vector,
                 FEATURE_VERSION,
             ) {

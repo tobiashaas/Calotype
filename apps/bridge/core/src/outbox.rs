@@ -73,13 +73,16 @@ async fn prepare_photos(state: &Arc<AppState>) -> Result<usize> {
 async fn prepare_one(state: &AppState, photo: crate::db::PhotoRow) -> Result<()> {
     let uuid = photo.lr_catalog_uuid.clone();
     let path = PathBuf::from(&photo.file_path);
-    let (preview, measured_kelvin) = tokio::task::spawn_blocking(move || {
+    let known = photo.exif_snapshot.clone();
+    let (preview, record) = tokio::task::spawn_blocking(move || {
         (
             build_preview(&path),
-            crate::whitebalance::measured_kelvin(&path),
+            crate::exif::camera_record(&path, &known),
         )
     })
     .await?;
+    let mut photo = photo;
+    photo.exif_snapshot = record;
     let jpeg = match preview {
         Ok(jpeg) => jpeg,
         // File not reachable (external drive unplugged, NAS offline): try again later.
@@ -95,7 +98,6 @@ async fn prepare_one(state: &AppState, photo: crate::db::PhotoRow) -> Result<()>
         uuid: uuid.clone(),
         jpeg,
         photo,
-        measured_kelvin,
     };
     match state.engine.prepare(input).await {
         Prepared::Ready(engine_id) => {
