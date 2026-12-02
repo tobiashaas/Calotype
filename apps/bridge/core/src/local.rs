@@ -219,10 +219,11 @@ impl LocalEngine {
         uuid: &str,
         settings: &Value,
         format: FormatType,
-    ) -> Result<(&'static str, Option<String>)> {
+    ) -> Result<crate::engine::PhotoState> {
+        use crate::engine::State;
         let results = lock(&self.inner.store).results_for_photo(uuid)?;
         let Some(applied) = results.first() else {
-            return Ok(("open", None));
+            return Ok((State::Open, None));
         };
         let earlier: Vec<Settings> = results[1..]
             .iter()
@@ -234,7 +235,11 @@ impl LocalEngine {
             format,
             &earlier,
         );
-        let state = if unchanged { "applied" } else { "corrected" };
+        let state = if unchanged {
+            State::Applied
+        } else {
+            State::Corrected
+        };
         Ok((state, applied.profile_id.clone()))
     }
 

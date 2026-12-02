@@ -78,8 +78,61 @@ impl ViewError {
     }
 }
 
+/// A Photo's state for the window (GLOSSARY): the one list of its names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// No result of Calotype's.
+    Open,
+    /// Still holds Calotype's latest result.
+    Applied,
+    /// Still holds it and carries the Profile's Marker.
+    Accepted,
+    /// Changed since Calotype's latest result: a Correction.
+    Corrected,
+    /// A file Calotype does not edit.
+    Unsupported,
+}
+
+impl State {
+    pub const ALL: [State; 5] = [
+        State::Open,
+        State::Applied,
+        State::Accepted,
+        State::Corrected,
+        State::Unsupported,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Open => "open",
+            State::Applied => "applied",
+            State::Accepted => "accepted",
+            State::Corrected => "corrected",
+            State::Unsupported => "unsupported",
+        }
+    }
+}
+
+/// Every failure code the Bridge hands to the plugin or the window: a job's (`failure_code`
+/// of `GET /v1/jobs/{id}`) and a route's (`code` in an error body). One list; a test keeps the
+/// window's hints and the contract in step with it.
+pub const FAILURE_CODES: &[&str] = &[
+    "no_examples",
+    "profile_not_ready",
+    "too_few_photos",
+    "processing_error",
+    "not_supported",
+    "not_on_server_engine",
+    "profile_not_found",
+    "nothing_to_learn",
+    "lightroom_not_connected",
+    "lightroom_timeout",
+    "lightroom_failed",
+];
+
 /// A photo's state for the window and the profile of Calotype's latest result for it.
-pub type PhotoState = (&'static str, Option<String>);
+pub type PhotoState = (State, Option<String>);
 
 pub enum Engine {
     Remote(RemoteEngine),

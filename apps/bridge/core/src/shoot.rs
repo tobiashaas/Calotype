@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::automation::ChannelError;
-use crate::engine::ViewError;
+use crate::engine::{State, ViewError};
 use crate::local::{PlanPhoto, Skip};
 use crate::markers::Marker;
 use crate::workspace::{Detail, Workspace, WorkspacePhoto};
@@ -20,9 +20,7 @@ use crate::AppState;
 pub struct ShootPhoto {
     #[serde(flatten)]
     pub photo: WorkspacePhoto,
-    /// `open`, `applied`, `accepted`, `corrected`, or `unsupported` (a file Calotype does
-    /// not edit).
-    pub state: &'static str,
+    pub state: State,
     /// The profile of Calotype's latest result for it.
     pub profile_id: Option<String>,
 }
@@ -87,7 +85,7 @@ pub async fn photos(state: &AppState, path: &str) -> Result<Vec<ShootPhoto>, Sho
         .iter()
         .filter_map(|p| Some((p.uuid.clone(), p.settings.clone(), p.format_type?)))
         .collect();
-    let mut states: HashMap<String, (&'static str, Option<String>)> = editable
+    let mut states: HashMap<String, (State, Option<String>)> = editable
         .iter()
         .map(|(uuid, _, _)| uuid.clone())
         .zip(state.engine.photo_states(&editable)?)
@@ -96,14 +94,16 @@ pub async fn photos(state: &AppState, path: &str) -> Result<Vec<ShootPhoto>, Sho
     Ok(photos
         .into_iter()
         .map(|photo| {
-            let (mut s, profile_id) = states.remove(&photo.uuid).unwrap_or(("unsupported", None));
-            if s == "applied" {
+            let (mut s, profile_id) = states
+                .remove(&photo.uuid)
+                .unwrap_or((State::Unsupported, None));
+            if s == State::Applied {
                 let marker = profile_id
                     .as_ref()
                     .and_then(|p| markers.get(p))
                     .and_then(Option::as_ref);
                 if accepted(marker, &photo) {
-                    s = "accepted";
+                    s = State::Accepted;
                 }
             }
             ShootPhoto {
@@ -251,11 +251,138 @@ fn object(v: &Value) -> Value {
     }
 }
 
+/// Every reason a Photo teaches nothing, by name.
+#[cfg(test)]
+const SKIPS: [Skip; 4] = [
+    Skip::StillCalotypes,
+    Skip::NoSlider,
+    Skip::OtherFormat,
+    Skip::NotPrepared,
+];
+
 fn skip_name(s: Skip) -> &'static str {
     match s {
         Skip::StillCalotypes => "still_calotypes",
         Skip::NoSlider => "no_slider",
         Skip::OtherFormat => "other_format",
         Skip::NotPrepared => "not_prepared",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::FAILURE_CODES;
+
+    const API_TS: &str = include_str!("../../ui/src/lib/api.ts");
+    const STRINGS_TS: &str = include_str!("../../ui/src/lib/strings.ts");
+    const CONTRACT: &str =
+        include_str!("../../../../packages/contracts/openapi/plugin-bridge-api.yaml");
+
+    /// The names between `start` and the next `end` in `text`, split at `sep`.
+    fn listed(text: &str, start: &str, end: &str, sep: char) -> Vec<String> {
+        let from = text
+            .find(start)
+            .unwrap_or_else(|| panic!("{start} not found"))
+            + start.len();
+        let to = from + text[from..].find(end).expect("end of the list");
+        let mut names: Vec<String> = text[from..to]
+            .split(sep)
+            .map(|s| s.trim().trim_matches('"').to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn sorted(names: impl IntoIterator<Item = &'static str>) -> Vec<String> {
+        let mut v: Vec<String> = names.into_iter().map(str::to_owned).collect();
+        v.sort();
+        v
+    }
+
+    /// The keys of the object literal `name: {` in strings.ts.
+    fn keys(name: &str) -> Vec<String> {
+        let start = format!("  {name}: {{");
+        let from = STRINGS_TS
+            .find(&start)
+            .unwrap_or_else(|| panic!("{name} in strings.ts"));
+        let body = &STRINGS_TS[from + start.len()..];
+        let body = &body[..body.find("\n  }").expect("end of the object")];
+        let mut keys: Vec<String> = body
+            .lines()
+            .filter(|l| l.starts_with("    ") && !l.starts_with("     "))
+            .filter_map(|l| l.trim().split_once(':').map(|(k, _)| k.to_owned()))
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    /// A Photo state has one list, in Rust; the window's type, its texts and the contract
+    /// name exactly those (found: six hand-written copies and no test between them).
+    #[test]
+    fn photo_states_are_the_same_in_rust_window_and_contract() {
+        let rust = sorted(State::ALL.map(State::name));
+        assert_eq!(
+            listed(API_TS, "export type PhotoState =", ";", '|'),
+            rust,
+            "api.ts"
+        );
+        assert_eq!(
+            listed(CONTRACT, "state: { type: string, enum: [", "]", ','),
+            rust,
+            "contract"
+        );
+        for state in State::ALL {
+            let json = serde_json::to_value(state).unwrap();
+            assert_eq!(json, state.name(), "serialized by its name");
+            assert!(
+                STRINGS_TS.contains(&format!("      {}: \"", state.name())),
+                "strings.ts has a text for {}",
+                state.name()
+            );
+        }
+    }
+
+    #[test]
+    fn skip_reasons_are_the_same_in_rust_window_and_contract() {
+        let rust = sorted(SKIPS.map(skip_name));
+        assert_eq!(
+            listed(API_TS, "export type Skip =", ";", '|'),
+            rust,
+            "api.ts"
+        );
+        assert_eq!(
+            listed(CONTRACT, "enum: [still_calotypes", "]", ',')
+                .into_iter()
+                .chain(["still_calotypes".to_owned()])
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            rust,
+            "contract"
+        );
+        for skip in SKIPS {
+            let json = serde_json::to_value(skip).unwrap();
+            assert_eq!(json, skip_name(skip), "serialized by its name");
+            assert!(
+                STRINGS_TS.contains(&format!("      {}: (n: number)", skip_name(skip))),
+                "strings.ts has a text for {}",
+                skip_name(skip)
+            );
+        }
+    }
+
+    /// Every failure code has a hint in the window and is named in the contract.
+    #[test]
+    fn failure_codes_have_a_hint_and_are_in_the_contract() {
+        assert_eq!(
+            keys("failure"),
+            sorted(FAILURE_CODES.iter().copied()),
+            "strings.ts"
+        );
+        for code in FAILURE_CODES {
+            assert!(CONTRACT.contains(code), "the contract names {code}");
+        }
     }
 }
