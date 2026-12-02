@@ -52,7 +52,7 @@ enum VectorError {
 }
 
 /// The run of a job, done on a blocking thread.
-type Work = Box<dyn FnOnce(&Inner) -> Result<()> + Send>;
+type Work = Box<dyn FnOnce(&Inner) + Send>;
 
 /// Where faces come from: YuNet (downloaded on first use) or a stand-in (tests).
 enum Faces {
@@ -274,17 +274,18 @@ impl LocalEngine {
     /// profile ends `ready` with a model, or `failed` with the reason (too few photos …).
     pub fn train_now(&self, profile_id: &str) -> Result<StoredJob> {
         let job_id = uuid::Uuid::new_v4().to_string();
-        {
+        // A profile that has a model stays usable when this training fails.
+        let had_model = {
             let store = lock(&self.inner.store);
             store.add_job(&job_id, "train")?;
             store.set_job_running(&job_id)?;
+            let had_model = store
+                .profile(profile_id)?
+                .is_some_and(|p| p.model.is_some());
             store.set_profile_status(profile_id, "training", None)?;
-        }
-        if let Err(e) = run_train(&self.inner, &job_id, profile_id, false, &Value::Null) {
-            let store = lock(&self.inner.store);
-            store.fail_job(&job_id, &format!("{e:#}"), "processing_error")?;
-            store.set_profile_status(profile_id, "failed", Some(&format!("{e:#}")))?;
-        }
+            had_model
+        };
+        run_train(&self.inner, &job_id, profile_id, had_model);
         lock(&self.inner.store)
             .job(&job_id)?
             .ok_or_else(|| anyhow::anyhow!("job {job_id} vanished"))
@@ -322,20 +323,48 @@ impl LocalEngine {
 
     pub async fn submit(&self, job: &JobRow, photo_ids: Vec<String>) -> Step {
         let request = job.request.clone();
-        let job_id = uuid::Uuid::new_v4().to_string();
-        let (profile_id, work): (Option<String>, Work) = match job.kind.as_str() {
-            "train" => match self.accept_train(&job_id, &request, &photo_ids) {
-                Ok((profile_id, retrain)) => {
-                    let (jid, pid) = (job_id.clone(), profile_id.clone());
-                    (
-                        Some(profile_id),
-                        Box::new(move |inner: &Inner| {
-                            run_train(inner, &jid, &pid, retrain, &request)
-                        }),
-                    )
+        // The outbox's key is the job's id here: a job handed over twice (the Bridge stopped
+        // before the outbox recorded it, or the first try ended `Later`) is taken once.
+        let job_id = if job.idempotency_key.is_empty() {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            job.idempotency_key.clone()
+        };
+        let earlier = {
+            let store = lock(&self.inner.store);
+            match (store.job(&job_id), store.train_job_profile(&job_id)) {
+                (Ok(Some(_)), Ok(profile)) => {
+                    return Step::Submitted {
+                        engine_job_id: job_id,
+                        profile_id: profile
+                            .or_else(|| request["profile_id"].as_str().map(str::to_owned)),
+                    }
                 }
-                Err(step) => return step,
-            },
+                (Ok(None), Ok(profile)) => profile,
+                (Err(e), _) | (_, Err(e)) => return Step::Later(e.to_string()),
+            }
+        };
+        let (profile_id, work): (Option<String>, Work) = match job.kind.as_str() {
+            "train" => {
+                // Accepted before, but never started: the same profile, not a second one.
+                let accepted = match earlier {
+                    Some(profile_id) => {
+                        let retrain = request.get("profile_id").is_some_and(|v| v.is_string());
+                        Ok((profile_id, retrain))
+                    }
+                    None => self.accept_train(&job_id, &request, &photo_ids),
+                };
+                match accepted {
+                    Ok((profile_id, retrain)) => {
+                        let (jid, pid) = (job_id.clone(), profile_id.clone());
+                        (
+                            Some(profile_id),
+                            Box::new(move |inner: &Inner| run_train(inner, &jid, &pid, retrain)),
+                        )
+                    }
+                    Err(step) => return step,
+                }
+            }
             "edit" => match self.accept_edit(&request) {
                 Ok(profile) => {
                     let jid = job_id.clone();
@@ -343,7 +372,12 @@ impl LocalEngine {
                     (
                         pid,
                         Box::new(move |inner: &Inner| {
-                            run_edit(inner, &jid, profile, &request, &photo_ids)
+                            if let Err(e) = run_edit(inner, &jid, profile, &request, &photo_ids) {
+                                tracing::warn!(job = %jid, "local job failed: {e:#}");
+                                lock(&inner.store)
+                                    .fail_job(&jid, &format!("{e:#}"), "processing_error")
+                                    .ok();
+                            }
                         }),
                     )
                 }
@@ -365,12 +399,7 @@ impl LocalEngine {
         let jid = job_id.clone();
         tokio::task::spawn_blocking(move || {
             lock(&inner.store).set_job_running(&jid).ok();
-            if let Err(e) = work(&inner) {
-                tracing::warn!(job = %jid, "local job failed: {e:#}");
-                lock(&inner.store)
-                    .fail_job(&jid, &format!("{e:#}"), "processing_error")
-                    .ok();
-            }
+            work(&inner);
         });
         Step::Submitted {
             engine_job_id: job_id,
@@ -656,13 +685,24 @@ struct TrainingSet {
     used: Vec<Settings>,
 }
 
-fn run_train(
-    inner: &Inner,
-    job_id: &str,
-    profile_id: &str,
-    retrain: bool,
-    _request: &Value,
-) -> Result<()> {
+/// Run a train job to its end. However it ends, the job and its Profile are settled here, in
+/// one place: `completed` + `ready`, or `failed` — and the Profile `failed`, unless it has an
+/// earlier model (`keeps_model`: a retrain), which stays `ready` and usable.
+fn run_train(inner: &Inner, job_id: &str, profile_id: &str, keeps_model: bool) {
+    let Err(e) = train_job(inner, job_id, profile_id, keeps_model) else {
+        return;
+    };
+    tracing::warn!(job = %job_id, "local train job failed: {e:#}");
+    let reason = format!("{e:#}");
+    let store = lock(&inner.store);
+    store.fail_job(job_id, &reason, "processing_error").ok();
+    let status = if keeps_model { "ready" } else { "failed" };
+    store
+        .set_profile_status(profile_id, status, Some(&reason))
+        .ok();
+}
+
+fn train_job(inner: &Inner, job_id: &str, profile_id: &str, retrain: bool) -> Result<()> {
     let set = read_training_set(&lock(&inner.store), job_id, profile_id)?;
     if set.vectors.len() < MIN_SAMPLES {
         let reason = format!(
@@ -909,6 +949,63 @@ mod tests {
             Some(Skip::StillCalotypes),
             "still Calotype's, not accepted"
         );
+    }
+
+    fn train_job_row(key: &str) -> JobRow {
+        JobRow {
+            job_id: "outbox-1".into(),
+            kind: "train".into(),
+            request: json!({ "profile_name": "P", "format_type": "raw" }),
+            lr_catalog_uuids: vec![],
+            idempotency_key: key.into(),
+            status: "waiting_for_photos".into(),
+            remote_job_id: None,
+            attempts: 0,
+            last_error: None,
+            failure_code: None,
+            profile_id: None,
+            results: None,
+        }
+    }
+
+    /// The outbox may hand a job over twice (it stopped before recording the first answer):
+    /// one job, one Profile.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_handed_over_twice_is_taken_once() {
+        let engine = LocalEngine::in_memory(Arc::new(calotype_models::features::NoFaces)).unwrap();
+        let job = train_job_row("train:outbox-1");
+        let first = engine.submit(&job, vec![]).await;
+        let second = engine.submit(&job, vec![]).await;
+        let id = |s: &Step| match s {
+            Step::Submitted {
+                engine_job_id,
+                profile_id,
+            } => (engine_job_id.clone(), profile_id.clone()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(id(&first), id(&second));
+        assert_eq!(engine.store().profiles().unwrap().len(), 1);
+    }
+
+    /// A first training that fails leaves no Profile behind in `training`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_first_training_fails_its_profile() {
+        let engine = LocalEngine::in_memory(Arc::new(calotype_models::features::NoFaces)).unwrap();
+        let Step::Submitted { engine_job_id, .. } = engine
+            .submit(&train_job_row("train:outbox-2"), vec![])
+            .await
+        else {
+            panic!("not submitted")
+        };
+        for _ in 0..200 {
+            let job = engine.store().job(&engine_job_id).unwrap().unwrap();
+            if job.status == "failed" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let profiles = engine.store().profiles().unwrap();
+        assert_eq!(profiles[0].status, "failed");
     }
 
     #[test]
