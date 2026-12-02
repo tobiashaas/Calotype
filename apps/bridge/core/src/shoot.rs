@@ -12,7 +12,7 @@ use crate::automation::ChannelError;
 use crate::engine::{State, ViewError};
 use crate::local::{PlanPhoto, Skip};
 use crate::markers::Marker;
-use crate::workspace::{Detail, Workspace, WorkspacePhoto};
+use crate::workspace::{Detail, Workspace, WorkspaceError, WorkspacePhoto};
 use crate::AppState;
 
 /// A Photo of the Shoot with its state.
@@ -45,13 +45,42 @@ pub struct PlannedPhoto {
 #[derive(Debug, thiserror::Error)]
 pub enum ShootError {
     #[error(transparent)]
-    Lightroom(#[from] ChannelError),
+    Lightroom(ChannelError),
+    #[error("{0}")]
+    Folder(String),
     #[error(transparent)]
     Engine(#[from] ViewError),
     #[error("profile not found")]
     UnknownProfile,
     #[error("no photo of this shoot teaches the profile anything")]
     NothingToLearn,
+    #[error("this shoot lives in Lightroom: apply there, through the plugin")]
+    NotAFolderShoot,
+    #[error("no photo of this shoot is left to edit")]
+    NothingToApply,
+}
+
+impl From<WorkspaceError> for ShootError {
+    fn from(e: WorkspaceError) -> Self {
+        match e {
+            WorkspaceError::Lightroom(e) => ShootError::Lightroom(e),
+            WorkspaceError::Folder(why) => ShootError::Folder(why),
+        }
+    }
+}
+
+/// The Workspace of the Shoot at `path`: a folder on disk when it was added as one, else the
+/// open Lightroom catalog.
+fn workspace<'a>(state: &'a AppState, path: &str) -> Result<Workspace<'a>, ShootError> {
+    let folder = state
+        .db()
+        .is_folder_shoot(path)
+        .map_err(ViewError::Failed)?;
+    Ok(if folder {
+        Workspace::Folder
+    } else {
+        Workspace::Lightroom(&state.automation)
+    })
 }
 
 /// Every live profile's Marker for Accepted photos.
@@ -78,7 +107,7 @@ fn accepted(marker: Option<&Marker>, photo: &WorkspacePhoto) -> bool {
 
 /// The Shoot at `path` with every Photo's state.
 pub async fn photos(state: &AppState, path: &str) -> Result<Vec<ShootPhoto>, ShootError> {
-    let photos = Workspace::Lightroom(&state.automation)
+    let photos = workspace(state, path)?
         .shoot_photos(path, Detail::State)
         .await?;
     let editable: Vec<(String, Value, calotype_edit::sliders::FormatType)> = photos
@@ -121,7 +150,7 @@ pub async fn learning_plan(
     path: &str,
     profile_id: &str,
 ) -> Result<LearningPlan, ShootError> {
-    let photos = Workspace::Lightroom(&state.automation)
+    let photos = workspace(state, path)?
         .shoot_photos(path, Detail::State)
         .await?;
     Ok(plan(state, &photos, profile_id).await?.0)
@@ -193,7 +222,7 @@ pub async fn finish(
     path: &str,
     profile_id: &str,
 ) -> Result<FinishStarted, ShootError> {
-    let photos = Workspace::Lightroom(&state.automation)
+    let photos = workspace(state, path)?
         .shoot_photos(path, Detail::Full)
         .await?;
     let (plan, accepted) = plan(state, &photos, profile_id).await?;
@@ -240,6 +269,178 @@ pub async fn finish(
         .finish_shoot(path, profile_id, &job.job_id, uuids.len())
         .map_err(ViewError::Failed)?;
     Ok(FinishStarted { finished, plan })
+}
+
+/// What an Apply on a folder Shoot is asked to do.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ApplyOptions {
+    /// None: the Shoot's own edited Photos alone set the look.
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub learn_from_edits: bool,
+    /// Also write Photos that are already edited (their sidecars are kept for undo).
+    #[serde(default)]
+    pub overwrite: bool,
+    #[serde(default)]
+    pub straighten: bool,
+    #[serde(default)]
+    pub consistent_series: bool,
+}
+
+/// The key under which an edit job carries the folder Shoot its results are written to.
+pub const FOLDER_SHOOT: &str = "folder_shoot";
+
+/// Apply on a folder Shoot (ADR 014): computed and written by the Bridge. The one rule sorts
+/// the Shoot's Photos (`folder::plan_apply`), an edit job runs over them, and when it ends
+/// the outbox writes the results into the sidecars ([`write_results`]) — the sidecars of
+/// before are kept, so the run can be undone.
+pub async fn apply(
+    state: &AppState,
+    path: &str,
+    options: ApplyOptions,
+) -> Result<crate::db::JobRow, ShootError> {
+    if !state
+        .db()
+        .is_folder_shoot(path)
+        .map_err(ViewError::Failed)?
+    {
+        return Err(ShootError::NotAFolderShoot);
+    }
+    let profile_name = match &options.profile_id {
+        None => "own edits".to_owned(),
+        Some(id) => {
+            let profiles = state
+                .engine
+                .profiles()
+                .await
+                .map_err(|e| ViewError::Failed(anyhow::anyhow!("{e}")))?;
+            profiles
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["profile_id"].as_str() == Some(id))
+                .and_then(|p| p["name"].as_str())
+                .ok_or(ShootError::UnknownProfile)?
+                .to_owned()
+        }
+    };
+    let learn = options.learn_from_edits || options.profile_id.is_none();
+    let dir = std::path::PathBuf::from(path);
+    let overwrite = options.overwrite;
+    // (catalog-style id, file, settings to register, decisions), targets first.
+    type Registered = (String, String, Value, Value);
+    let (targets, examples) = tokio::task::spawn_blocking(move || {
+        let plan = crate::folder::plan_apply(crate::folder::scan(&dir)?, learn, overwrite);
+        let registered = |photos: &[crate::folder::FolderPhoto], example: bool| {
+            photos
+                .iter()
+                .map(|p| {
+                    Ok((
+                        crate::folder::file_id(&p.path)?,
+                        std::path::absolute(&p.path)?.display().to_string(),
+                        Value::Object(crate::folder::registered_settings(p, example)),
+                        Value::Object(p.decisions.clone()),
+                    ))
+                })
+                .collect::<anyhow::Result<Vec<Registered>>>()
+        };
+        anyhow::Ok((
+            registered(&plan.targets, false)?,
+            registered(&plan.examples, true)?,
+        ))
+    })
+    .await
+    .map_err(|e| ShootError::Folder(e.to_string()))?
+    .map_err(|e| ShootError::Folder(format!("{e:#}")))?;
+    if targets.is_empty() {
+        return Err(ShootError::NothingToApply);
+    }
+    let db = state.db();
+    let mut uuids = Vec::new();
+    for (uuid, file, settings, decisions) in targets.iter().chain(&examples) {
+        db.upsert_photo(
+            uuid,
+            file,
+            &Value::Object(Default::default()),
+            settings,
+            decisions,
+            &Value::Object(Default::default()),
+        )
+        .map_err(ViewError::Failed)?;
+        uuids.push(uuid.clone());
+    }
+    let target_ids: Vec<&String> = targets.iter().map(|t| &t.0).collect();
+    let mut request = serde_json::Map::new();
+    match &options.profile_id {
+        Some(id) => request.insert("profile_id".into(), Value::from(id.as_str())),
+        None => request.insert("format_type".into(), Value::from("raw")),
+    };
+    for (key, on) in [
+        ("learn_from_edits", learn),
+        ("straighten", options.straighten),
+        ("consistent_series", options.consistent_series),
+    ] {
+        if on {
+            request.insert(key.into(), Value::from(true));
+        }
+    }
+    request.insert(
+        FOLDER_SHOOT.into(),
+        serde_json::json!({ "path": path, "profile_name": profile_name, "targets": target_ids }),
+    );
+    db.insert_job("edit", &Value::Object(request), &uuids)
+        .map_err(|e| ViewError::Failed(e).into())
+}
+
+/// Write an edit job's results into the sidecars of its folder Shoot: only the Photos that
+/// were targets, each sidecar's earlier state kept under the run `run_id`. Returns how many
+/// were written.
+pub fn write_results(folder_shoot: &Value, results: &Value, run_id: &str) -> anyhow::Result<usize> {
+    let dir = std::path::PathBuf::from(folder_shoot["path"].as_str().unwrap_or_default());
+    let profile = folder_shoot["profile_name"].as_str().unwrap_or("Calotype");
+    let targets: Vec<&str> = folder_shoot["targets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut by_id = HashMap::new();
+    for photo in crate::folder::scan(&dir)? {
+        by_id.insert(crate::folder::file_id(&photo.path)?, photo);
+    }
+    let run = crate::folder::Run::start(&dir, run_id)?;
+    let mut written = 0;
+    for result in results.as_array().into_iter().flatten() {
+        let (Some(uuid), Some(settings)) = (
+            result["lr_catalog_uuid"].as_str(),
+            result["lr_settings"].as_object(),
+        ) else {
+            continue;
+        };
+        if let Some(photo) = by_id.get(uuid).filter(|_| targets.contains(&uuid)) {
+            run.write(photo, settings, profile)?;
+            written += 1;
+        }
+    }
+    Ok(written)
+}
+
+/// Undo the last Apply on the folder Shoot at `path`: how many sidecars are as before.
+pub async fn undo(state: &AppState, path: &str) -> Result<usize, ShootError> {
+    if !state
+        .db()
+        .is_folder_shoot(path)
+        .map_err(ViewError::Failed)?
+    {
+        return Err(ShootError::NotAFolderShoot);
+    }
+    let dir = std::path::PathBuf::from(path);
+    let undone = tokio::task::spawn_blocking(move || crate::folder::undo_last_run(&dir))
+        .await
+        .map_err(|e| ShootError::Folder(e.to_string()))?
+        .map_err(|e| ShootError::Folder(format!("{e:#}")))?;
+    Ok(undone.map_or(0, |(_, n)| n))
 }
 
 /// An object, also for a Photo whose Workspace sent none.

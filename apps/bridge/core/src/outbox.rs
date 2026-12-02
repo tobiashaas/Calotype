@@ -201,7 +201,39 @@ async fn check(state: &AppState, job: &JobRow) -> Result<()> {
     };
     let uuid_by_photo = uuid_by_engine_photo(state, job)?;
     let step = state.engine.check(job, engine_job, &uuid_by_photo).await;
-    record(state, job, step)
+    record(state, job, written(job, step).await)
+}
+
+/// An edit job of a folder Shoot (ADR 014) ends with its results in the sidecars: written
+/// here, by the Bridge, before the job counts as completed. A write that fails fails the job.
+async fn written(job: &JobRow, step: Step) -> Step {
+    let (Step::Completed(Some(results)), Some(shoot)) =
+        (&step, job.request.get(crate::shoot::FOLDER_SHOOT))
+    else {
+        return step;
+    };
+    let (shoot, results, run) = (
+        shoot.clone(),
+        results.clone(),
+        format!("{:012}", crate::db::now()),
+    );
+    let done =
+        tokio::task::spawn_blocking(move || crate::shoot::write_results(&shoot, &results, &run))
+            .await;
+    match done {
+        Ok(Ok(n)) => {
+            tracing::info!(job = %job.job_id, "wrote {n} sidecars");
+            step
+        }
+        Ok(Err(e)) => Step::Failed {
+            reason: format!("cannot write the sidecars: {e:#}"),
+            code: Some("folder_write_failed".into()),
+        },
+        Err(e) => Step::Failed {
+            reason: format!("cannot write the sidecars: {e}"),
+            code: Some("folder_write_failed".into()),
+        },
+    }
 }
 
 /// Store what the engine reported.

@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 /// Key in `lr_metadata` for Lightroom's assisted-culling scores (read from the catalog).
 pub const CULLING_KEY: &str = "lr_culling";
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -215,6 +215,11 @@ impl Db {
                 );",
             )?;
         }
+        if version < 8 {
+            // Where a Shoot lives (ADR 014): 'folder' for one added from disk; a Shoot
+            // without a row, or with NULL here, is a folder of the open Lightroom catalog.
+            conn.execute_batch("ALTER TABLE shoots ADD COLUMN workspace TEXT;")?;
+        }
         if version < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
@@ -402,6 +407,38 @@ impl Db {
     }
 
     // ---- shoots -------------------------------------------------------------
+
+    /// Add the folder at `path` as a Shoot that lives on disk (ADR 014: *add*).
+    pub fn add_folder_shoot(&self, path: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO shoots (path, workspace) VALUES (?1, 'folder')
+             ON CONFLICT(path) DO UPDATE SET workspace = 'folder'",
+            [path],
+        )?;
+        Ok(())
+    }
+
+    /// Does the Shoot at `path` live in a folder on disk (not in Lightroom)?
+    pub fn is_folder_shoot(&self, path: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM shoots WHERE path = ?1 AND workspace = 'folder'",
+                [path],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// The Shoots that live in folders on disk, by path.
+    pub fn folder_shoots(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path FROM shoots WHERE workspace = 'folder' ORDER BY path")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
 
     /// Record that the Shoot at `path` was finished: the Profile that learns from it, the
     /// train job doing so and how many Photos teach. A Shoot finished again keeps the latest.

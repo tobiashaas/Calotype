@@ -207,6 +207,15 @@ export const api = {
   finishShoot: (path: string, profileId: string) =>
     call<Finished & { plan: LearningPlan }>("POST", "/v1/shoots/finish", { path, profile_id: profileId }),
   job: (id: string) => call<Job>("GET", `/v1/jobs/${id}`),
+  /** The Shoots that live in folders on disk (ADR 014). */
+  folderShoots: () => call<{ folders: string[] }>("GET", "/v1/shoots"),
+  /** Add a folder on disk as a Shoot; its Photos are then read from the folder. */
+  addFolderShoot: (path: string) => call<{ path: string }>("POST", "/v1/shoots", { path }),
+  /** Apply on a folder Shoot: the Bridge computes and writes the sidecars. */
+  applyFolderShoot: (path: string, options: { profile_id?: string; learn_from_edits?: boolean; overwrite?: boolean }) =>
+    call<Job>("POST", "/v1/shoots/apply", { path, ...options }),
+  /** Undo the last Apply on a folder Shoot. */
+  undoFolderShoot: (path: string) => call<{ path: string; restored: number }>("POST", "/v1/shoots/undo", { path }),
   /** What a Profile would learn from a Shoot. */
   learningPlan: (path: string, profileId: string) =>
     call<LearningPlan>(

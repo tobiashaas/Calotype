@@ -34,6 +34,9 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/photos/batch", post(register_photos))
         .route("/v1/shoots/photos", get(shoot_photos))
         .route("/v1/shoots/plan", get(shoot_plan))
+        .route("/v1/shoots", get(folder_shoots).post(add_folder_shoot))
+        .route("/v1/shoots/apply", post(shoot_apply))
+        .route("/v1/shoots/undo", post(shoot_undo))
         .route("/v1/shoots/finish", post(shoot_finish))
         .route("/v1/shoots/finished", get(shoots_finished))
         .route("/v1/photos/{uuid}", get(photo_state))
@@ -504,6 +507,9 @@ fn shoot_failure(e: crate::shoot::ShootError) -> Response {
         },
         ShootError::UnknownProfile => (StatusCode::NOT_FOUND, "profile_not_found"),
         ShootError::NothingToLearn => (StatusCode::CONFLICT, "nothing_to_learn"),
+        ShootError::NothingToApply => (StatusCode::CONFLICT, "nothing_to_apply"),
+        ShootError::NotAFolderShoot => (StatusCode::CONFLICT, "not_a_folder_shoot"),
+        ShootError::Folder(_) => (StatusCode::UNPROCESSABLE_ENTITY, "folder_unreadable"),
     };
     (
         status,
@@ -560,6 +566,71 @@ async fn shoot_finish(State(state): State<Shared>, Json(body): Json<Value>) -> R
     };
     match crate::shoot::finish(&state, &req.path, &req.profile_id).await {
         Ok(started) => (StatusCode::ACCEPTED, Json(started)).into_response(),
+        Err(e) => shoot_failure(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ShootPath {
+    path: String,
+}
+
+/// Add a folder on disk as a Shoot (ADR 014: *add* — the files stay where they are).
+async fn add_folder_shoot(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let req: ShootPath = match parse(body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    if !std::path::Path::new(&req.path).is_dir() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": "not a folder", "code": "folder_unreadable" })),
+        )
+            .into_response();
+    }
+    match state.db().add_folder_shoot(&req.path) {
+        Ok(()) => (
+            StatusCode::CREATED,
+            Json(json!({ "path": req.path, "workspace": "folder" })),
+        )
+            .into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// The Shoots that live in folders on disk.
+async fn folder_shoots(State(state): State<Shared>) -> Response {
+    match state.db().folder_shoots() {
+        Ok(paths) => Json(json!({ "folders": paths })).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// Apply on a folder Shoot: the Bridge computes and writes the sidecars; answers with the
+/// edit job to follow.
+async fn shoot_apply(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let req: ShootPath = match parse(body.clone()) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let options: crate::shoot::ApplyOptions = match parse(body) {
+        Ok(o) => o,
+        Err(resp) => return resp,
+    };
+    match crate::shoot::apply(&state, &req.path, options).await {
+        Ok(job) => (StatusCode::ACCEPTED, Json(job)).into_response(),
+        Err(e) => shoot_failure(e),
+    }
+}
+
+/// Undo the last Apply on a folder Shoot.
+async fn shoot_undo(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let req: ShootPath = match parse(body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    match crate::shoot::undo(&state, &req.path).await {
+        Ok(restored) => Json(json!({ "path": req.path, "restored": restored })).into_response(),
         Err(e) => shoot_failure(e),
     }
 }

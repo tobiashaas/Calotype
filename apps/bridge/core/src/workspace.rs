@@ -89,10 +89,21 @@ pub fn state_keys() -> Vec<&'static str> {
     keys
 }
 
-/// Where Shoots live. One adapter so far; `Folder` joins in step 2 of the phase-2 order.
+/// Where Shoots live (ADR 014): two adapters, one answer.
 pub enum Workspace<'a> {
     /// The open Lightroom catalog, through the plugin channel.
     Lightroom(&'a AutomationQueue),
+    /// A folder on disk: RAW files with XMP sidecars.
+    Folder,
+}
+
+/// Why a Workspace could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum WorkspaceError {
+    #[error(transparent)]
+    Lightroom(#[from] ChannelError),
+    #[error("cannot read the folder: {0}")]
+    Folder(String),
 }
 
 /// How long a Shoot's Photos may take to read in Lightroom (2,000 Photos took ~15 s).
@@ -104,8 +115,15 @@ impl Workspace<'_> {
         &self,
         path: &str,
         detail: Detail,
-    ) -> Result<Vec<WorkspacePhoto>, ChannelError> {
+    ) -> Result<Vec<WorkspacePhoto>, WorkspaceError> {
         match self {
+            Workspace::Folder => {
+                let dir = std::path::PathBuf::from(path);
+                tokio::task::spawn_blocking(move || folder_photos(&dir, detail))
+                    .await
+                    .map_err(|e| WorkspaceError::Folder(e.to_string()))?
+                    .map_err(|e| WorkspaceError::Folder(format!("{e:#}")))
+            }
             Workspace::Lightroom(channel) => {
                 let args = json!({
                     "path": path,
@@ -121,6 +139,54 @@ impl Workspace<'_> {
             }
         }
     }
+}
+
+/// A folder Shoot's Photos, by file name: the RAW files with what their sidecars hold. A
+/// Photo's identity is its content hash (`folder::file_id`), so a renamed file stays itself.
+fn folder_photos(dir: &std::path::Path, detail: Detail) -> anyhow::Result<Vec<WorkspacePhoto>> {
+    let keys = state_keys();
+    crate::folder::scan(dir)?
+        .into_iter()
+        .map(|p| {
+            let number = |k: &str| p.decisions.get(k).and_then(Value::as_i64);
+            let settings: serde_json::Map<String, Value> = keys
+                .iter()
+                .filter_map(|k| p.settings.get(*k).map(|v| ((*k).to_owned(), v.clone())))
+                .collect();
+            let full = detail == Detail::Full;
+            Ok(WorkspacePhoto {
+                uuid: crate::folder::file_id(&p.path)?,
+                name: p.path.file_name().map(|n| n.to_string_lossy().into_owned()),
+                copy_name: None,
+                file_format: Some("RAW".into()),
+                format_type: Some(FormatType::Raw),
+                rating: number("rating"),
+                pick_status: number("pick_status"),
+                // A sidecar holds the label's text; a Marker names the colour.
+                label: p
+                    .decisions
+                    .get("color_label")
+                    .and_then(Value::as_str)
+                    .map(crate::markers::colour_name),
+                virtual_copy: false,
+                captured: None,
+                settings: Value::Object(settings),
+                file_path: full.then(|| {
+                    std::path::absolute(&p.path)
+                        .unwrap_or_else(|_| p.path.clone())
+                        .display()
+                        .to_string()
+                }),
+                // Read from the file when the Photo is prepared (`exif::camera_record`).
+                exif_snapshot: Value::Null,
+                develop_settings: if full {
+                    Value::Object(p.settings.clone())
+                } else {
+                    Value::Null
+                },
+            })
+        })
+        .collect()
 }
 
 /// Lightroom says "none" for no colour label.

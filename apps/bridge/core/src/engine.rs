@@ -130,6 +130,10 @@ pub const FAILURE_CODES: &[&str] = &[
     "lightroom_timeout",
     "lightroom_failed",
     "invalid_request",
+    "nothing_to_apply",
+    "not_a_folder_shoot",
+    "folder_unreadable",
+    "folder_write_failed",
 ];
 
 /// A photo's state for the window and the profile of Calotype's latest result for it.
