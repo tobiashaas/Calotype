@@ -22,7 +22,8 @@ function PhotoData.formatType(fileFormat)
   return nil
 end
 
-local function exifSnapshot(photo)
+--- What the camera recorded for a photo (exif-snapshot-v1).
+function PhotoData.exifSnapshot(photo)
   local function formatted(key)
     local ok, v = pcall(photo.getFormattedMetadata, photo, key)
     if ok and v ~= nil and v ~= "" then return v end
@@ -76,7 +77,7 @@ function PhotoData.collect(photo)
     schema_version = "bridge-photo-v1",
     lr_catalog_uuid = photo:getRawMetadata("uuid"),
     file_path = photo:getRawMetadata("path"),
-    exif_snapshot = exifSnapshot(photo),
+    exif_snapshot = PhotoData.exifSnapshot(photo),
     lr_develop_settings = Json.object(photo:getDevelopSettings() or {}),
     lr_metadata = PhotoData.decisions(photo),
   }

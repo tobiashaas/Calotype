@@ -33,6 +33,11 @@ pub const PLUGIN_COMMANDS: &[&str] = &[
 /// Seconds without a poll after which the plugin counts as gone (it polls every 2 s).
 pub const PLUGIN_GONE_SECS: i64 = 10;
 
+/// The plugin runs one command at a time and does not poll meanwhile: while a command runs,
+/// its progress and result are the signs of life, and it may stay silent this long (reading
+/// a large Shoot reports no progress) before the plugin counts as gone.
+pub const PLUGIN_BUSY_GONE_SECS: i64 = 600;
+
 /// Finished commands are kept this long for their sender to read the result.
 const KEEP_DONE_SECS: i64 = 600;
 
@@ -147,6 +152,7 @@ impl AutomationQueue {
     pub fn finish(&self, id: u64, ok: bool, result: Value) -> Option<Command> {
         let done = {
             let mut inner = self.lock();
+            inner.plugin_last_poll = Some(now());
             let cmd = inner.commands.get_mut(&id)?;
             cmd.status = "done".into();
             cmd.ok = Some(ok);
@@ -195,6 +201,7 @@ impl AutomationQueue {
     /// The plugin's progress on a running command (shown by the window).
     pub fn set_progress(&self, id: u64, progress: Value) -> Option<Command> {
         let mut inner = self.lock();
+        inner.plugin_last_poll = Some(now());
         let cmd = inner.commands.get_mut(&id)?;
         if cmd.status == "running" {
             cmd.progress = Some(progress);
@@ -206,13 +213,21 @@ impl AutomationQueue {
         self.lock().commands.get(&id).cloned()
     }
 
-    /// The plugin asked for work within the last [`PLUGIN_GONE_SECS`].
+    /// The plugin gave a sign of life — a poll, a progress report, a result — within the last
+    /// [`PLUGIN_GONE_SECS`], or within [`PLUGIN_BUSY_GONE_SECS`] while it runs a command (it
+    /// does not poll then).
     pub fn plugin_connected(&self) -> bool {
-        self.plugin_idle_secs()
-            .is_some_and(|s| s <= PLUGIN_GONE_SECS)
+        let inner = self.lock();
+        let busy = inner.commands.values().any(|c| c.status == "running");
+        let limit = if busy {
+            PLUGIN_BUSY_GONE_SECS
+        } else {
+            PLUGIN_GONE_SECS
+        };
+        inner.plugin_last_poll.is_some_and(|t| now() - t <= limit)
     }
 
-    /// Seconds since the plugin last asked for work (None: never).
+    /// Seconds since the plugin's last sign of life (None: never).
     pub fn plugin_idle_secs(&self) -> Option<i64> {
         self.lock().plugin_last_poll.map(|t| now() - t)
     }
@@ -376,6 +391,29 @@ mod tests {
         let err = q.run("folder_photos", json!({}), 5).await.unwrap_err();
         assert!(err.to_string().contains("no folder X"));
         failing.await.unwrap();
+    }
+
+    /// A long command (apply, train, reading a large Shoot) keeps the plugin from polling:
+    /// Lightroom still counts as connected, and the next command is queued, not refused.
+    #[test]
+    fn lightroom_stays_connected_while_a_command_runs() {
+        let q = AutomationQueue::default();
+        let cmd = q.enqueue("apply", json!({}), false).unwrap();
+        q.next();
+        let ago = |q: &AutomationQueue, secs: i64| {
+            q.lock().plugin_last_poll = Some(now() - secs);
+        };
+        ago(&q, PLUGIN_GONE_SECS + 5);
+        assert!(q.plugin_connected(), "busy, not gone");
+        ago(&q, PLUGIN_BUSY_GONE_SECS + 5);
+        assert!(!q.plugin_connected(), "silent too long: gone");
+        q.set_progress(cmd.id, json!({"done": 1})).unwrap();
+        assert!(q.plugin_connected(), "progress is a sign of life");
+        ago(&q, PLUGIN_GONE_SECS + 5);
+        q.finish(cmd.id, true, json!({})).unwrap();
+        assert!(q.plugin_connected(), "so is a result");
+        ago(&q, PLUGIN_GONE_SECS + 5);
+        assert!(!q.plugin_connected(), "idle and silent: gone");
     }
 
     #[test]

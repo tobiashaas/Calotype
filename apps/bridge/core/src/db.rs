@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 /// Key in `lr_metadata` for Lightroom's assisted-culling scores (read from the catalog).
 pub const CULLING_KEY: &str = "lr_culling";
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 8;
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -90,6 +90,27 @@ fn photo_from_row(r: &Row) -> rusqlite::Result<PhotoRow> {
         last_error: r.get(7)?,
         lr_metadata: json(r.get(8)?),
         extra: json(r.get(9)?),
+    })
+}
+
+/// A Shoot's Finish (GLOSSARY): when, which Profile learns from it, through which train job,
+/// and from how many Photos.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Finished {
+    pub path: String,
+    pub finished_at: i64,
+    pub profile_id: String,
+    pub job_id: String,
+    pub learned: i64,
+}
+
+fn finished_from_row(r: &Row) -> rusqlite::Result<Finished> {
+    Ok(Finished {
+        path: r.get(0)?,
+        finished_at: r.get(1)?,
+        profile_id: r.get(2)?,
+        job_id: r.get(3)?,
+        learned: r.get(4)?,
     })
 }
 
@@ -181,6 +202,23 @@ impl Db {
         }
         if version < 6 {
             conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
+        }
+        if version < 7 {
+            // Shoots the photographer finished (ADR 014): keyed by the Shoot's path.
+            conn.execute_batch(
+                "CREATE TABLE shoots (
+                    path        TEXT PRIMARY KEY,
+                    finished_at INTEGER,
+                    profile_id  TEXT,
+                    job_id      TEXT,
+                    learned     INTEGER
+                );",
+            )?;
+        }
+        if version < 8 {
+            // Where a Shoot lives (ADR 014): 'folder' for one added from disk; a Shoot
+            // without a row, or with NULL here, is a folder of the open Lightroom catalog.
+            conn.execute_batch("ALTER TABLE shoots ADD COLUMN workspace TEXT;")?;
         }
         if version < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -366,6 +404,83 @@ impl Db {
             params![uuid, attempts, now() + backoff_secs(attempts), error, now()],
         )?;
         Ok(())
+    }
+
+    // ---- shoots -------------------------------------------------------------
+
+    /// Add the folder at `path` as a Shoot that lives on disk (ADR 014: *add*).
+    pub fn add_folder_shoot(&self, path: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO shoots (path, workspace) VALUES (?1, 'folder')
+             ON CONFLICT(path) DO UPDATE SET workspace = 'folder'",
+            [path],
+        )?;
+        Ok(())
+    }
+
+    /// Does the Shoot at `path` live in a folder on disk (not in Lightroom)?
+    pub fn is_folder_shoot(&self, path: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM shoots WHERE path = ?1 AND workspace = 'folder'",
+                [path],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    /// The Shoots that live in folders on disk, by path.
+    pub fn folder_shoots(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT path FROM shoots WHERE workspace = 'folder' ORDER BY path")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Record that the Shoot at `path` was finished: the Profile that learns from it, the
+    /// train job doing so and how many Photos teach. A Shoot finished again keeps the latest.
+    pub fn finish_shoot(
+        &self,
+        path: &str,
+        profile_id: &str,
+        job_id: &str,
+        learned: usize,
+    ) -> Result<Finished> {
+        self.conn.execute(
+            "INSERT INTO shoots (path, finished_at, profile_id, job_id, learned)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(path) DO UPDATE SET finished_at = excluded.finished_at,
+                 profile_id = excluded.profile_id, job_id = excluded.job_id,
+                 learned = excluded.learned",
+            params![path, now(), profile_id, job_id, learned as i64],
+        )?;
+        Ok(self.finished(path)?.expect("row exists after insert"))
+    }
+
+    /// The Finish of the Shoot at `path` (none: not finished).
+    pub fn finished(&self, path: &str) -> Result<Option<Finished>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT path, finished_at, profile_id, job_id, learned FROM shoots
+                 WHERE path = ?1 AND finished_at IS NOT NULL",
+                [path],
+                finished_from_row,
+            )
+            .optional()?)
+    }
+
+    /// Every finished Shoot, latest first.
+    pub fn finished_shoots(&self) -> Result<Vec<Finished>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT path, finished_at, profile_id, job_id, learned FROM shoots
+             WHERE finished_at IS NOT NULL ORDER BY finished_at DESC, path",
+        )?;
+        let rows = stmt.query_map([], finished_from_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     // ---- jobs ---------------------------------------------------------------

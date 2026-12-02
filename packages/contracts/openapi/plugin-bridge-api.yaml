@@ -359,6 +359,166 @@ paths:
                           enum: [still_calotypes, no_slider, other_format, not_prepared]
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { description: "Unknown profile (code profile_not_found)" }
+
+  /v1/shoots:
+    get:
+      operationId: folderShoots
+      summary: The Shoots that live in folders on disk (ADR 014)
+      security: [{ token: [] }]
+      responses:
+        "200":
+          description: Their paths
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  folders: { type: array, items: { type: string } }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      operationId: addFolderShoot
+      summary: Add a folder on disk as a Shoot — the files stay where they are
+      description: >
+        From then on /v1/shoots/photos, /plan and /finish read this path from the folder (RAW
+        files with XMP sidecars) instead of from Lightroom.
+      security: [{ token: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: { type: string }
+      responses:
+        "201": { description: Added (again is fine) }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "422": { description: "Not a folder (code folder_unreadable)" }
+
+  /v1/shoots/apply:
+    post:
+      operationId: applyFolderShoot
+      summary: Apply on a folder Shoot — computed and written by the Bridge
+      description: >
+        The Shoot's Photos are sorted by one rule (an edited Photo Calotype did not write is an
+        Example with learn_from_edits; an edited one is written only with overwrite), an edit
+        job runs, and when it ends the Bridge writes the results into the XMP sidecars, keeping
+        each sidecar's earlier state for undo. Follow the job with GET /v1/jobs/{job_id}.
+      security: [{ token: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: { type: string }
+                profile_id:
+                  type: string
+                  description: Without one the Shoot's own edits set the look
+                learn_from_edits: { type: boolean }
+                overwrite: { type: boolean }
+                straighten: { type: boolean }
+                consistent_series: { type: boolean }
+      responses:
+        "202": { description: "The edit job, as GET /v1/jobs/{job_id} answers it" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: "Unknown profile (code profile_not_found)" }
+        "409": { description: "A Lightroom Shoot (code not_a_folder_shoot) or nothing to edit (code nothing_to_apply)" }
+        "422": { description: "The folder cannot be read (code folder_unreadable)" }
+
+  /v1/shoots/undo:
+    post:
+      operationId: undoFolderShoot
+      summary: Undo the last Apply on a folder Shoot — its sidecars are as before
+      security: [{ token: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path: { type: string }
+      responses:
+        "200":
+          description: How many sidecars were restored (0 — no run to undo)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { type: string }
+                  restored: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409": { description: "A Lightroom Shoot (code not_a_folder_shoot)" }
+
+  /v1/shoots/finish:
+    post:
+      operationId: finishShoot
+      summary: Finish a Shoot — the Profile learns from the Photos its learning plan names
+      description: >
+        One operation of the Bridge: it reads the Shoot once from its Workspace, decides the
+        learning plan, registers the Photos that teach and starts a train job over exactly
+        those. The Finish is kept (see /v1/shoots/photos and /v1/shoots/finished); follow the
+        job with GET /v1/jobs/{job_id}. Local engine only.
+      security: [{ token: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path, profile_id]
+              properties:
+                path: { type: string }
+                profile_id: { type: string }
+      responses:
+        "202":
+          description: The Finish, with the plan that is trained from
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { type: string }
+                  finished_at: { type: integer, description: Seconds since 1970 }
+                  profile_id: { type: string }
+                  job_id: { type: string }
+                  learned: { type: integer, description: Photos handed to the training }
+                  plan: { type: object, description: As GET /v1/shoots/plan answers }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: "Unknown profile (code profile_not_found)" }
+        "409": { description: "No Photo teaches (code nothing_to_learn), or the server engine (code not_on_server_engine)" }
+        "503": { description: "Lightroom is not connected (code lightroom_not_connected)" }
+
+  /v1/shoots/finished:
+    get:
+      operationId: finishedShoots
+      summary: Every finished Shoot, latest first
+      security: [{ token: [] }]
+      responses:
+        "200":
+          description: The Finishes the Bridge keeps
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  finished:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        path: { type: string }
+                        finished_at: { type: integer }
+                        profile_id: { type: string }
+                        job_id: { type: string }
+                        learned: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "409": { description: "Server engine (code not_on_server_engine)" }
         "503": { description: "Lightroom not connected (code lightroom_not_connected)" }
   /v1/status:
@@ -596,9 +756,14 @@ components:
           type: string
           nullable: true
           description: |
-            Only when the server failed the job: why, as a code (no_examples,
-            profile_not_ready, too_few_photos, processing_error; more may come). Older servers
-            send none — then only last_error tells.
+            Only when the engine failed the job: why, as a code — no_examples,
+            profile_not_ready, too_few_photos, processing_error, profile_not_found,
+            invalid_request (a request the engine cannot act on), not_supported (the local
+            engine has no culling yet); more may come. Older servers send none — then only
+            last_error tells. Routes answer their own failures with a `code` in the error body:
+            not_on_server_engine, profile_not_found, nothing_to_learn, lightroom_not_connected,
+            lightroom_timeout, lightroom_failed, nothing_to_apply, not_a_folder_shoot,
+            folder_unreadable; a folder Shoot's job can end folder_write_failed. The Bridge's list is `engine::FAILURE_CODES`.
         results:
           type: array
           nullable: true

@@ -4,6 +4,23 @@
 
 use serde_json::{json, Value};
 
+/// Lightroom's colour of a label as a sidecar or a catalog file holds it — the label's TEXT,
+/// which follows Lightroom's language ("Grün"). A Marker names the colour ("green", what the
+/// plugin sends), so the text is mapped for Lightroom's own English and German label sets; a
+/// custom label text stays as it is and matches only a Marker of that same text.
+pub fn colour_name(label_text: &str) -> String {
+    let text = label_text.trim().to_lowercase();
+    let colour = match text.as_str() {
+        "red" | "rot" => "red",
+        "yellow" | "gelb" => "yellow",
+        "green" | "grün" => "green",
+        "blue" | "blau" => "blue",
+        "purple" | "lila" | "violett" => "purple",
+        _ => return text,
+    };
+    colour.to_owned()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Marker {
     /// A photo with this colour label (Lightroom's label name, e.g. "green").
@@ -60,6 +77,19 @@ impl Marker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_label_s_text_is_its_colour_for_the_marker() {
+        let green = Marker::Label("green".into());
+        assert!(green.accepts(Some(&colour_name("Grün")), None));
+        assert!(green.accepts(Some(&colour_name("Green")), None));
+        assert!(!green.accepts(Some(&colour_name("Rot")), None));
+        assert_eq!(
+            colour_name("Zur Abgabe"),
+            "zur abgabe",
+            "a custom label stays"
+        );
+    }
 
     #[test]
     fn markers_parse_and_accept() {
