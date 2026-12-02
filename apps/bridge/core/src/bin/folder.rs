@@ -39,7 +39,7 @@ use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use calotype_bridge_core::config::{self, BridgeConfig};
 use calotype_bridge_core::folder::{self, FolderPhoto};
@@ -135,6 +135,11 @@ enum Command {
     },
     /// List profiles on the server.
     Profiles,
+    /// Undo the last apply in a folder: its XMP sidecars are as they were before.
+    Undo {
+        /// The folder with RAW + XMP.
+        dir: PathBuf,
+    },
 }
 
 struct Bridge {
@@ -210,11 +215,7 @@ impl Bridge {
             let path = std::path::absolute(&photo.path)?;
             // Photos to edit send only their crop: the server keeps an own crop (no example
             // look comes from them — their sliders stay unknown to it).
-            let settings = if with_settings {
-                photo.settings.clone()
-            } else {
-                crop_only(&photo.settings)
-            };
+            let settings = folder::registered_settings(&photo, with_settings);
             self.post(
                 "/v1/photos",
                 &json!({
@@ -334,10 +335,7 @@ async fn cull(
             r["reason"].as_str().unwrap_or(""),
         )
         .with_context(|| format!("cannot update {}", photo.sidecar.display()))?;
-        let tmp = target.with_extension("xmp.calotype-tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, &target)
-            .with_context(|| format!("cannot write {}", target.display()))?;
+        folder::write_sidecar(&target, &text)?;
         *counts.entry(bucket.to_string()).or_default() += 1;
         method = r["method"].as_str().unwrap_or("?").to_string();
     }
@@ -354,29 +352,6 @@ async fn cull(
         }
     );
     Ok(())
-}
-
-/// The keys of a crop / straighten in the develop settings.
-const CROP_KEYS: &[&str] = &[
-    "CropAngle",
-    "CropLeft",
-    "CropTop",
-    "CropRight",
-    "CropBottom",
-    "HasCrop",
-];
-
-/// Only the crop keys of a sidecar's settings.
-fn crop_only(settings: &Map<String, Value>) -> Map<String, Value> {
-    CROP_KEYS
-        .iter()
-        .filter_map(|k| settings.get(*k).map(|v| (k.to_string(), v.clone())))
-        .collect()
-}
-
-/// Sidecar written by an earlier `apply`: our own prediction, not an example of the look.
-fn written_by_calotype(photo: &FolderPhoto) -> bool {
-    std::fs::read_to_string(&photo.sidecar).is_ok_and(|x| x.contains("calotype:Profile=\""))
 }
 
 /// Scan the folder, optionally keeping only the files named in a list.
@@ -622,14 +597,13 @@ async fn apply(
             sidecars: None,
         },
     )?;
-    // --learn-from-edits: the photographer's own edits are examples (never overwritten).
-    let (examples, scanned): (Vec<_>, Vec<_>) = scanned
-        .into_iter()
-        .partition(|p| learn_from_edits && p.is_edited() && !written_by_calotype(p));
-    // With --out nothing next to the RAWs is overwritten, so existing edits do not block.
-    let (todo, edited): (Vec<_>, Vec<_>) = scanned
-        .into_iter()
-        .partition(|p| force || out.is_some() || !p.is_edited());
+    // The one rule (folder::plan_apply): the photographer's own edits are Examples; with
+    // --out nothing next to the RAWs is overwritten, so existing edits do not block.
+    let folder::ApplyPlan {
+        examples,
+        targets: todo,
+        kept: edited,
+    } = folder::plan_apply(scanned, learn_from_edits, force || out.is_some());
     if let Some(out) = out {
         std::fs::create_dir_all(out)?;
     }
@@ -660,6 +634,11 @@ async fn apply(
     let done = bridge
         .wait(job["job_id"].as_str().unwrap_or_default())
         .await?;
+    // Next to the RAWs every sidecar's earlier state is kept for `undo`.
+    let run = match out {
+        Some(_) => None,
+        None => Some(folder::Run::start(dir, &run_id())?),
+    };
     let (mut written, mut kept_crop) = (0, 0);
     for result in done["results"].as_array().into_iter().flatten() {
         let (Some(id), Some(settings)) = (
@@ -679,7 +658,10 @@ async fn apply(
                     target.sidecar = out.join(photo.sidecar.file_name().unwrap_or_default());
                     folder::write_result(&target, settings, &name)?;
                 }
-                None => folder::write_result(photo, settings, &name)?,
+                None => match &run {
+                    Some(run) => run.write(photo, settings, &name)?,
+                    None => folder::write_result(photo, settings, &name)?,
+                },
             }
             written += 1;
         }
@@ -690,6 +672,29 @@ async fn apply(
     );
     if kept_crop > 0 {
         println!("{kept_crop} photos kept their own crop");
+    }
+    if run.is_some() && written > 0 {
+        println!("undo this run with: calotype-folder undo {}", dir.display());
+    }
+    Ok(())
+}
+
+/// A run's id: seconds since 1970, zero-padded so later runs sort last.
+fn run_id() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("{secs:012}")
+}
+
+/// Put the sidecars of the last apply back as they were.
+fn undo(dir: &Path) -> Result<()> {
+    match folder::undo_last_run(dir)? {
+        Some((_, n)) => {
+            println!("restored {n} XMP sidecars to what they were before the last apply")
+        }
+        None => println!("no apply to undo in {}", dir.display()),
     }
     Ok(())
 }
@@ -711,6 +716,10 @@ async fn profiles(bridge: &Bridge) -> Result<()> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    // Undo only touches files: it needs no running Bridge.
+    if let Command::Undo { dir } = &cli.command {
+        return undo(dir);
+    }
     let bridge = Bridge::connect()?;
     match cli.command {
         Command::Train {
@@ -775,23 +784,13 @@ async fn main() -> Result<()> {
             out,
         } => cull(&bridge, &dir, files_from.as_deref(), out.as_deref()).await,
         Command::Profiles => profiles(&bridge).await,
+        Command::Undo { .. } => unreachable!("handled before the Bridge is needed"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn photos_to_edit_send_only_their_crop() {
-        let map = |v: Value| v.as_object().unwrap().clone();
-        let own = map(json!({"Exposure2012": 0.3, "CropAngle": "1.2", "CropRight": 0.97}));
-        assert_eq!(
-            Value::Object(crop_only(&own)),
-            json!({"CropAngle": "1.2", "CropRight": 0.97})
-        );
-        assert!(crop_only(&map(json!({"Exposure2012": 0.3}))).is_empty());
-    }
 
     #[test]
     fn edit_request_carries_the_look_as_base_preset() {

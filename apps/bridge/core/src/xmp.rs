@@ -213,6 +213,20 @@ pub fn read_decisions(xmp: &str) -> Map<String, Value> {
 }
 
 /// True if the sidecar holds actual develop settings (not just ratings/keywords).
+/// The Profile whose result Calotype last wrote into this sidecar (`calotype:Profile`), or
+/// none for a sidecar Calotype never wrote.
+pub fn calotype_profile(xmp: &str) -> Option<String> {
+    let start = xmp.find("calotype:Profile=\"")? + "calotype:Profile=\"".len();
+    let end = xmp[start..].find('"')?;
+    Some(
+        xmp[start..start + end]
+            .replace("&quot;", "\"")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&"),
+    )
+}
+
 pub fn has_develop_settings(settings: &Map<String, Value>) -> bool {
     [
         "Exposure2012",
