@@ -12,7 +12,7 @@ use crate::automation::ChannelError;
 use crate::engine::ViewError;
 use crate::local::{PlanPhoto, Skip};
 use crate::markers::Marker;
-use crate::workspace::{Workspace, WorkspacePhoto};
+use crate::workspace::{Detail, Workspace, WorkspacePhoto};
 use crate::AppState;
 
 /// A Photo of the Shoot with its state.
@@ -52,6 +52,8 @@ pub enum ShootError {
     Engine(#[from] ViewError),
     #[error("profile not found")]
     UnknownProfile,
+    #[error("no photo of this shoot teaches the profile anything")]
+    NothingToLearn,
 }
 
 /// Every live profile's Marker for Accepted photos.
@@ -79,7 +81,7 @@ fn accepted(marker: Option<&Marker>, photo: &WorkspacePhoto) -> bool {
 /// The Shoot at `path` with every Photo's state.
 pub async fn photos(state: &AppState, path: &str) -> Result<Vec<ShootPhoto>, ShootError> {
     let photos = Workspace::Lightroom(&state.automation)
-        .shoot_photos(path)
+        .shoot_photos(path, Detail::State)
         .await?;
     let editable: Vec<(String, Value, calotype_edit::sliders::FormatType)> = photos
         .iter()
@@ -120,8 +122,17 @@ pub async fn learning_plan(
     profile_id: &str,
 ) -> Result<LearningPlan, ShootError> {
     let photos = Workspace::Lightroom(&state.automation)
-        .shoot_photos(path)
+        .shoot_photos(path, Detail::State)
         .await?;
+    Ok(plan(state, &photos, profile_id).await?.0)
+}
+
+/// The learning plan over Photos already read, and per Photo whether it is Accepted.
+async fn plan(
+    state: &AppState,
+    photos: &[WorkspacePhoto],
+    profile_id: &str,
+) -> Result<(LearningPlan, Vec<bool>), ShootError> {
     let markers = markers(state).await?;
     let marker = markers
         .get(profile_id)
@@ -142,6 +153,7 @@ pub async fn learning_plan(
         .ok_or(ShootError::UnknownProfile)?;
     let mut skipped: HashMap<&'static str, usize> = HashMap::new();
     let mut learns = 0;
+    let accepted: Vec<bool> = planned.iter().map(|p| p.accepted).collect();
     let photos: Vec<PlannedPhoto> = planned
         .into_iter()
         .zip(skips)
@@ -153,12 +165,90 @@ pub async fn learning_plan(
             PlannedPhoto { uuid: p.uuid, skip }
         })
         .collect();
-    Ok(LearningPlan {
-        profile_id: profile_id.to_owned(),
-        photos,
-        learns,
-        skipped,
-    })
+    Ok((
+        LearningPlan {
+            profile_id: profile_id.to_owned(),
+            photos,
+            learns,
+            skipped,
+        },
+        accepted,
+    ))
+}
+
+/// A Shoot's Finish as the window gets it: the record and the plan that was trained from.
+#[derive(Debug, Serialize)]
+pub struct FinishStarted {
+    #[serde(flatten)]
+    pub finished: crate::db::Finished,
+    pub plan: LearningPlan,
+}
+
+/// Finish the Shoot at `path` (GLOSSARY): `profile_id` learns from it. One read of the Shoot
+/// decides the learning plan and hands exactly the Photos that teach to a train job — the
+/// plan shown and the training cannot differ. The Finish is recorded; the job's progress is
+/// the outbox's (`GET /v1/jobs/{job_id}`).
+pub async fn finish(
+    state: &AppState,
+    path: &str,
+    profile_id: &str,
+) -> Result<FinishStarted, ShootError> {
+    let photos = Workspace::Lightroom(&state.automation)
+        .shoot_photos(path, Detail::Full)
+        .await?;
+    let (plan, accepted) = plan(state, &photos, profile_id).await?;
+    let mut uuids = Vec::new();
+    let mut accepted_uuids = Vec::new();
+    let db = state.db();
+    for ((photo, planned), accepted) in photos.iter().zip(&plan.photos).zip(accepted) {
+        if planned.skip.is_some() {
+            continue;
+        }
+        // A Photo without a file cannot be prepared: it would hold the job up for nothing.
+        let Some(file) = photo.file_path.as_deref().filter(|p| !p.is_empty()) else {
+            continue;
+        };
+        db.upsert_photo(
+            &photo.uuid,
+            file,
+            &object(&photo.exif_snapshot),
+            &object(&photo.develop_settings),
+            &photo.decisions(),
+            &Value::Object(Default::default()),
+        )
+        .map_err(ViewError::Failed)?;
+        uuids.push(photo.uuid.clone());
+        if accepted {
+            accepted_uuids.push(photo.uuid.clone());
+        }
+    }
+    if uuids.is_empty() {
+        return Err(ShootError::NothingToLearn);
+    }
+    let mut request = serde_json::Map::new();
+    request.insert("profile_id".into(), Value::from(profile_id));
+    if !accepted_uuids.is_empty() {
+        request.insert(
+            "accepted_lr_catalog_uuids".into(),
+            Value::from(accepted_uuids),
+        );
+    }
+    let job = db
+        .insert_job("train", &Value::Object(request), &uuids)
+        .map_err(ViewError::Failed)?;
+    let finished = db
+        .finish_shoot(path, profile_id, &job.job_id, uuids.len())
+        .map_err(ViewError::Failed)?;
+    Ok(FinishStarted { finished, plan })
+}
+
+/// An object, also for a Photo whose Workspace sent none.
+fn object(v: &Value) -> Value {
+    if v.is_object() {
+        v.clone()
+    } else {
+        Value::Object(Default::default())
+    }
 }
 
 fn skip_name(s: Skip) -> &'static str {

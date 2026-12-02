@@ -39,6 +39,41 @@ pub struct WorkspacePhoto {
     /// The develop keys of [`state_keys`], as they are now.
     #[serde(default, skip_serializing)]
     pub settings: Value,
+    /// Only with [`Detail::Full`] — what a job needs of the Photo: its original file …
+    #[serde(default, skip_serializing)]
+    pub file_path: Option<String>,
+    /// … what the camera recorded (`exif-snapshot-v1`) …
+    #[serde(default, skip_serializing)]
+    pub exif_snapshot: Value,
+    /// … and all its Develop settings.
+    #[serde(default, skip_serializing)]
+    pub develop_settings: Value,
+}
+
+/// How much of each Photo a caller needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detail {
+    /// What the grid, a Photo's state and the learning plan read.
+    State,
+    /// Also file, EXIF snapshot and all Develop settings: what a job is run from.
+    Full,
+}
+
+impl WorkspacePhoto {
+    /// The photographer's decisions as a registration carries them (`lr_metadata`).
+    pub fn decisions(&self) -> Value {
+        let mut m = serde_json::Map::new();
+        if let Some(r) = self.rating {
+            m.insert("rating".into(), json!(r));
+        }
+        if let Some(p) = self.pick_status {
+            m.insert("pick_status".into(), json!(p));
+        }
+        if let Some(l) = &self.label {
+            m.insert("color_label".into(), json!(l));
+        }
+        Value::Object(m)
+    }
 }
 
 /// The develop keys a Photo's state is read from: every slider Calotype sets (both formats)
@@ -65,10 +100,18 @@ const READ_SECS: u64 = 300;
 
 impl Workspace<'_> {
     /// The Photos of the Shoot at `path`, in capture order.
-    pub async fn shoot_photos(&self, path: &str) -> Result<Vec<WorkspacePhoto>, ChannelError> {
+    pub async fn shoot_photos(
+        &self,
+        path: &str,
+        detail: Detail,
+    ) -> Result<Vec<WorkspacePhoto>, ChannelError> {
         match self {
             Workspace::Lightroom(channel) => {
-                let args = json!({ "path": path, "keys": state_keys() });
+                let args = json!({
+                    "path": path,
+                    "keys": state_keys(),
+                    "full": detail == Detail::Full,
+                });
                 let result = channel.run("folder_photos", args, READ_SECS).await?;
                 let photos: Vec<WorkspacePhoto> = serde_json::from_value(result["photos"].clone())
                     .map_err(|e| {

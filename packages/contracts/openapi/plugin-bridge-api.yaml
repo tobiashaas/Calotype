@@ -359,6 +359,70 @@ paths:
                           enum: [still_calotypes, no_slider, other_format, not_prepared]
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { description: "Unknown profile (code profile_not_found)" }
+
+  /v1/shoots/finish:
+    post:
+      operationId: finishShoot
+      summary: Finish a Shoot — the Profile learns from the Photos its learning plan names
+      description: >
+        One operation of the Bridge: it reads the Shoot once from its Workspace, decides the
+        learning plan, registers the Photos that teach and starts a train job over exactly
+        those. The Finish is kept (see /v1/shoots/photos and /v1/shoots/finished); follow the
+        job with GET /v1/jobs/{job_id}. Local engine only.
+      security: [{ token: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path, profile_id]
+              properties:
+                path: { type: string }
+                profile_id: { type: string }
+      responses:
+        "202":
+          description: The Finish, with the plan that is trained from
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { type: string }
+                  finished_at: { type: integer, description: Seconds since 1970 }
+                  profile_id: { type: string }
+                  job_id: { type: string }
+                  learned: { type: integer, description: Photos handed to the training }
+                  plan: { type: object, description: As GET /v1/shoots/plan answers }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { description: "Unknown profile (code profile_not_found)" }
+        "409": { description: "No Photo teaches (code nothing_to_learn), or the server engine (code not_on_server_engine)" }
+        "503": { description: "Lightroom is not connected (code lightroom_not_connected)" }
+
+  /v1/shoots/finished:
+    get:
+      operationId: finishedShoots
+      summary: Every finished Shoot, latest first
+      security: [{ token: [] }]
+      responses:
+        "200":
+          description: The Finishes the Bridge keeps
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  finished:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        path: { type: string }
+                        finished_at: { type: integer }
+                        profile_id: { type: string }
+                        job_id: { type: string }
+                        learned: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthorized" }
         "409": { description: "Server engine (code not_on_server_engine)" }
         "503": { description: "Lightroom not connected (code lightroom_not_connected)" }
   /v1/status:

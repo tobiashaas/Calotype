@@ -34,6 +34,8 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/photos/batch", post(register_photos))
         .route("/v1/shoots/photos", get(shoot_photos))
         .route("/v1/shoots/plan", get(shoot_plan))
+        .route("/v1/shoots/finish", post(shoot_finish))
+        .route("/v1/shoots/finished", get(shoots_finished))
         .route("/v1/photos/{uuid}", get(photo_state))
         .route("/v1/jobs/train", post(queue_train))
         .route("/v1/jobs/edit", post(queue_edit))
@@ -501,6 +503,7 @@ fn shoot_failure(e: crate::shoot::ShootError) -> Response {
             crate::engine::ViewError::Failed(_) => (StatusCode::INTERNAL_SERVER_ERROR, v.code()),
         },
         ShootError::UnknownProfile => (StatusCode::NOT_FOUND, "profile_not_found"),
+        ShootError::NothingToLearn => (StatusCode::CONFLICT, "nothing_to_learn"),
     };
     (
         status,
@@ -516,7 +519,13 @@ async fn shoot_photos(
     axum::extract::Query(q): axum::extract::Query<ShootQuery>,
 ) -> Response {
     match crate::shoot::photos(&state, &q.path).await {
-        Ok(photos) => Json(json!({ "path": q.path, "photos": photos })).into_response(),
+        Ok(photos) => {
+            let finished = match state.db().finished(&q.path) {
+                Ok(f) => f,
+                Err(e) => return internal(e),
+            };
+            Json(json!({ "path": q.path, "photos": photos, "finished": finished })).into_response()
+        }
         Err(e) => shoot_failure(e),
     }
 }
@@ -533,6 +542,33 @@ async fn shoot_plan(
     match crate::shoot::learning_plan(&state, &q.path, &profile_id).await {
         Ok(plan) => Json(plan).into_response(),
         Err(e) => shoot_failure(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct FinishReq {
+    path: String,
+    profile_id: String,
+}
+
+/// Finish a Shoot: the Profile learns from the Photos its learning plan names. Answers with
+/// the Finish, the plan and the train job to follow (`GET /v1/jobs/{job_id}`).
+async fn shoot_finish(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let req: FinishReq = match parse(body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    match crate::shoot::finish(&state, &req.path, &req.profile_id).await {
+        Ok(started) => (StatusCode::ACCEPTED, Json(started)).into_response(),
+        Err(e) => shoot_failure(e),
+    }
+}
+
+/// Every finished Shoot, latest first.
+async fn shoots_finished(State(state): State<Shared>) -> Response {
+    match state.db().finished_shoots() {
+        Ok(list) => Json(json!({ "finished": list })).into_response(),
+        Err(e) => internal(e),
     }
 }
 
