@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 /// Key in `lr_metadata` for Lightroom's assisted-culling scores (read from the catalog).
 pub const CULLING_KEY: &str = "lr_culling";
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 pub fn now() -> i64 {
     SystemTime::now()
@@ -182,10 +182,53 @@ impl Db {
         if version < 6 {
             conn.execute_batch("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
         }
+        if version < 7 {
+            // The Lightroom catalogs the Bridge knows (ADR 014 update): by identity, with where
+            // the file was last seen; the open one is remembered on its own.
+            conn.execute_batch(
+                "CREATE TABLE catalogs (
+                    store_id   TEXT PRIMARY KEY,
+                    path       TEXT NOT NULL,
+                    added_at   INTEGER NOT NULL,
+                    seen_open_at INTEGER
+                );",
+            )?;
+        }
         if version < SCHEMA_VERSION {
             conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         Ok(Self { conn })
+    }
+
+    // ---- catalogs -----------------------------------------------------------
+
+    /// Remember a catalog (or where it is now). `open`: Lightroom has it open right now.
+    pub fn remember_catalog(&self, store_id: &str, path: &str, open: bool) -> Result<()> {
+        let t = now();
+        self.conn.execute(
+            "INSERT INTO catalogs (store_id, path, added_at, seen_open_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(store_id) DO UPDATE SET path = excluded.path,
+                 seen_open_at = COALESCE(excluded.seen_open_at, catalogs.seen_open_at)",
+            rusqlite::params![store_id, path, t, open.then_some(t)],
+        )?;
+        Ok(())
+    }
+
+    /// Every remembered catalog: (store id, path), the most recently open first.
+    pub fn catalogs(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT store_id, path FROM catalogs ORDER BY COALESCE(seen_open_at, 0) DESC, added_at",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Forget a catalog (the file and Lightroom keep everything).
+    pub fn forget_catalog(&self, store_id: &str) -> Result<bool> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM catalogs WHERE store_id = ?1", [store_id])?
+            > 0)
     }
 
     // ---- engine -------------------------------------------------------------
@@ -617,6 +660,25 @@ mod tests {
         assert_eq!(backoff_secs(1), 2);
         assert_eq!(backoff_secs(3), 8);
         assert_eq!(backoff_secs(50), 300);
+    }
+
+    #[test]
+    fn remembers_catalogs_by_identity() {
+        let db = Db::open_in_memory().unwrap();
+        db.remember_catalog("S1", "C:/a.lrcat", false).unwrap();
+        db.remember_catalog("S2", "C:/b.lrcat", true).unwrap();
+        db.remember_catalog("S1", "D:/moved/a.lrcat", false)
+            .unwrap();
+        assert_eq!(
+            db.catalogs().unwrap(),
+            vec![
+                ("S2".to_string(), "C:/b.lrcat".to_string()),
+                ("S1".to_string(), "D:/moved/a.lrcat".to_string())
+            ],
+            "the open one first; a moved file keeps its identity"
+        );
+        assert!(db.forget_catalog("S1").unwrap());
+        assert_eq!(db.catalogs().unwrap().len(), 1);
     }
 
     #[test]

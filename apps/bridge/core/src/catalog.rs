@@ -108,6 +108,21 @@ fn sqlite_uri_with(path: &Path, query: &str) -> String {
     out
 }
 
+/// A catalog opened to read what is in it now: SQLite's normal read-only mode, so a catalog
+/// Lightroom has open (WAL mode, the newest changes still in the `-wal` file) reads current;
+/// `immutable` where that cannot be opened (read-only media). Never writes.
+pub(crate) fn open_live(path: &Path) -> rusqlite::Result<Connection> {
+    let open = |query: &str| -> rusqlite::Result<Connection> {
+        let c = Connection::open_with_flags(
+            sqlite_uri_with(path, query),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        )?;
+        c.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
+        Ok(c)
+    };
+    open("mode=ro").or_else(|_| open("mode=ro&immutable=1"))
+}
+
 /// Scores of Lightroom's assisted culling (Lightroom Classic 15+): (table, column, our name).
 /// Only numbers the photographer did not set — `userSelect` (the selection itself) is left out.
 const LR_SCORES: &[(&str, &str, &str)] = &[
@@ -177,17 +192,8 @@ pub fn culling_scores(
     path: &Path,
     uuids: &[String],
 ) -> Result<HashMap<String, Map<String, Value>>> {
-    let open = |query: &str| -> rusqlite::Result<Connection> {
-        let c = Connection::open_with_flags(
-            sqlite_uri_with(path, query),
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
-        )?;
-        c.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))?;
-        Ok(c)
-    };
-    let conn = open("mode=ro")
-        .or_else(|_| open("mode=ro&immutable=1"))
-        .with_context(|| format!("cannot open catalog {}", path.display()))?;
+    let conn =
+        open_live(path).with_context(|| format!("cannot open catalog {}", path.display()))?;
     let wanted: std::collections::HashSet<&str> = uuids.iter().map(String::as_str).collect();
     let mut out: HashMap<String, Map<String, Value>> = HashMap::new();
     let mut tables: Vec<&str> = LR_SCORES.iter().map(|(t, _, _)| *t).collect();

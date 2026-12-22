@@ -8,6 +8,7 @@
 pub mod api_client;
 pub mod automation;
 pub mod catalog;
+pub mod catalogs;
 pub mod config;
 pub mod db;
 pub mod engine;
