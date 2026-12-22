@@ -88,7 +88,7 @@ cd infra/compose && docker compose -p calotype up -d && cd ../..
 # Python (one venv for all components)
 python -m venv .venv && .venv\Scripts\activate          # Windows
 pip install -e libs/domain -e libs/queue -e libs/persistence -e libs/observability
-pip install -e libs/inference-pipeline -e libs/edit-serializer -e libs/culling -e libs/io
+pip install -e libs/inference-pipeline -e libs/edit-serializer -e libs/culling -e libs/io -e libs/worker-runtime
 pip install -e services/api -e services/workers/feature_worker -e services/workers/train_worker \
             -e services/workers/inference_worker -e services/workers/cull_worker
 cd infra/migrations && alembic upgrade head && cd ../..

@@ -4,7 +4,7 @@ Die Website ist in Etch Studio gebaut (nicht in diesem Repository) und wird übe
 ausgeliefert. Diese Seite beschreibt die Gestaltungslinie, damit App, Plugin und Website
 zusammenpassen.
 
-## Gestaltungslinie „Kontaktbogen“
+## Gestaltungslinie „Negativ und Abzug“
 
 - **Ton:** du-Form, nüchtern, keine Werbefloskeln. Schwache Messwerte stehen neben den guten.
 - **Farben:** warmes Fast-Schwarz als Grund, papierweißer Text, Bernstein (`#E6A23C`) nur für
@@ -12,18 +12,55 @@ zusammenpassen.
 - **Schrift:** Overused Grotesk für Text und Überschriften, JetBrains Mono für Werte, Dateinamen
   und Beschriftungen. Beide OFL, selbst gehostet.
 - **Form:** Haarlinien statt Karten, linksbündiges Raster, eckige Buttons mit Mono-Beschriftung.
-- **Bilder:** Solange es keine freigegebenen Fotos gibt, stehen unscharfe Farbfelder für Fotos,
-  darunter Dateiname und Reglerwerte. Keine gezeichneten Motive, keine fremden Fotos.
-- **Bewegung:** Wort-Reveal im Titel, der Kontaktbogen wird nacheinander „bearbeitet“, Tabs und
-  Accordion gleiten. Wer reduzierte Bewegung eingestellt hat, sieht nichts davon.
+- **Leitmotiv:** Negativ und Abzug. Die Kalotypie macht aus einem Papiernegativ einen Abzug, darum
+  steht im Einstieg ein echtes Negativ neben seinem Abzug, mit einem Regler dazwischen. Das Logo
+  (halb heller, halb dunkler Kreis) ist zugleich der Griff dieses Reglers.
+- **Bilder:** Nur freigegebene Fotos: eigene, CC0 oder gemeinfrei, immer mit Urheber, Jahr und
+  Quelle unter dem Bild. Im Moment sind das historische Aufnahmen aus dem Cleveland Museum of Art
+  (CC0) und Farbdias von Russell Lee aus der Library of Congress (gemeinfrei). Keine Stockfotos,
+  keine erzeugten Bilder, keine gezeichneten Motive. Echte Hochzeits- oder Kundenfotos erst mit
+  Freigabe der Abgebildeten.
+- **Angenäherte Bilder:** Was nicht aus Lightroom oder Calotype kommt (Looks, Nachher-Bild,
+  Masken), steht mit diesem Hinweis unter dem Bild. Gesichter und Körper werden nicht verändert,
+  gezeigt werden nur Farbe, Licht und Maskenflächen.
+- **Bewegung:** Drei Motive, jedes läuft einmal, wenn der Abschnitt ins Bild kommt.
+  - *Text:* Überschriften und Messwerte steigen Zeile für Zeile auf. Die große Aussage unter dem
+    Einstieg wird beim Scrollen Wort für Wort kräftiger, wie ein Abzug im Entwickler.
+  - *Foto:* Große Fotos entwickeln sich, von blass und bräunlich zu ihren eigenen Farben, mit einer
+    weichen Kante von oben nach unten.
+  - *Funktion:* Der Regler im Einstieg fährt auf, der Kontaktbogen wird „bearbeitet“, die XMP-Zeilen
+    werden geschrieben, das schiefe Foto richtet sich auf, Looks blenden über, Antworten gleiten auf.
+
+  Fließtext, Tabellen und Bedienelemente bewegen sich nicht. Was beim Laden schon zu sehen ist,
+  verschwindet nicht noch einmal. Mit reduzierter Bewegung, ohne Skript und beim Drucken ist sofort
+  alles da.
 
 ## Seiten
 
 | Pfad | Inhalt |
 |---|---|
-| `/` | Einstieg mit Kontaktbogen, Funktionen (Bearbeiten, Sortieren, Retusche, Begradigen), Regler und XMP, Messwerte, Looks, Ablauf, Alternativen, Fragen, Roadmap, Ausprobieren |
-| `/forschung/` | Die Paper hinter Calotype mit direkten Links (arXiv, DOI), Status genutzt / geplant |
-| `/impressum/`, `/datenschutz/` | Rechtliches; keine Cookies, kein Tracking, Schriften und Skripte lokal |
+| `/`, `/de/` | Startseite EN / DE, Abschnitte siehe unten |
+| `/research/`, `/de/research/` | Die Paper hinter Calotype mit direkten Links (arXiv, DOI), Status genutzt / geplant / getestet |
+| `/legal-notice/`, `/privacy/`, `/de/impressum/`, `/de/datenschutz/` | Rechtliches; keine Cookies, kein Tracking, Schriften und Skripte lokal |
+
+Abschnitte der Startseite in dieser Reihenfolge, der Name ist die CSS-Klasse:
+
+`opener` Negativ und Abzug · `gist` worum es geht · `edit` Bearbeiten mit Kontaktbogen · `xmp`
+Regler statt Pixel · `lookroom` achtzehn Looks · `bins` Sortieren · `maskroom` Retusche mit
+KI-Masken · `level` Begradigen · `readings` Messwerte · `course` Ablauf · `versus` Alternativen ·
+`sources` Forschung · `ask` Fragen · `ahead` Roadmap · `closing` Ausprobieren
+
+## Aufbau in Etch Studio
+
+- Projekt „Calotype“. Speichern ändert die Website nicht, erst ein Deploy veröffentlicht sie.
+- Kopf- und Fußzeile sind die Komponenten `MastheadDe` / `ColophonDe` und `MastheadEn` /
+  `ColophonEn`, eingebunden in den Vorlagen „Layout DE“ und „Layout EN“.
+- Der Inhalt jeder Startseite liegt in einem Block `.darkroom`. Die Klassen darunter folgen dem
+  Muster `abschnitt__teil`.
+- Bilder liegen in der Sammlung „Redesign Dezember 2026“, mit englischen Alternativtexten in der
+  Mediathek und deutschen auf der deutschen Seite.
+- Stand vor der Überarbeitung: Komponenten „Backup 2026-12-22 Startseite DE“ und „… EN“, dazu die
+  alten `SiteHeader*` / `SiteFooter*`. Zum Zurückgehen diese wieder in Seite und Vorlage setzen.
 
 ## Regeln für Inhalte
 
