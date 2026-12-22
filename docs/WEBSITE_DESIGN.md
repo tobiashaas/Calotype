@@ -59,8 +59,6 @@ KI-Masken · `level` Begradigen · `readings` Messwerte · `course` Ablauf · `v
   Muster `abschnitt__teil`.
 - Bilder liegen in der Sammlung „Redesign Dezember 2026“, mit englischen Alternativtexten in der
   Mediathek und deutschen auf der deutschen Seite.
-- Stand vor der Überarbeitung: Komponenten „Backup 2026-12-22 Startseite DE“ und „… EN“, dazu die
-  alten `SiteHeader*` / `SiteFooter*`. Zum Zurückgehen diese wieder in Seite und Vorlage setzen.
 
 ## Regeln für Inhalte
 
