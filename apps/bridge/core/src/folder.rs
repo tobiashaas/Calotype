@@ -66,12 +66,60 @@ pub struct FolderPhoto {
     /// Rating / color label from the sidecar (culling labels).
     pub decisions: Map<String, Value>,
     pub has_sidecar: bool,
+    /// The Profile whose result Calotype last wrote into the sidecar (none: never written).
+    pub calotype_profile: Option<String>,
 }
 
 impl FolderPhoto {
     pub fn is_edited(&self) -> bool {
         xmp::has_develop_settings(&self.settings)
     }
+
+    /// The sidecar holds Calotype's own result: not an Example of the photographer's look.
+    pub fn written_by_calotype(&self) -> bool {
+        self.calotype_profile.is_some()
+    }
+}
+
+/// What an Apply does with each Photo of a folder Shoot.
+#[derive(Debug, Default)]
+pub struct ApplyPlan {
+    /// The photographer's own edits: they show the look and are never written.
+    pub examples: Vec<FolderPhoto>,
+    /// Photos that get a result.
+    pub targets: Vec<FolderPhoto>,
+    /// Edited Photos left alone (not overwritten).
+    pub kept: Vec<FolderPhoto>,
+}
+
+/// Sort a folder Shoot's Photos for an Apply — the one rule for it:
+/// with `learn_from_edits`, an edited Photo Calotype did not write is an Example; of the
+/// others, an edited one is a target only when `overwrite` (forced, or written elsewhere).
+pub fn plan_apply(photos: Vec<FolderPhoto>, learn_from_edits: bool, overwrite: bool) -> ApplyPlan {
+    let mut plan = ApplyPlan::default();
+    for photo in photos {
+        if learn_from_edits && photo.is_edited() && !photo.written_by_calotype() {
+            plan.examples.push(photo);
+        } else if overwrite || !photo.is_edited() {
+            plan.targets.push(photo);
+        } else {
+            plan.kept.push(photo);
+        }
+    }
+    plan
+}
+
+/// The Develop settings a Photo is registered with for an Apply: an Example shows all of
+/// them; a target only its crop — the engine keeps an Own crop, and the target's sliders must
+/// not make it an Example.
+pub fn registered_settings(photo: &FolderPhoto, example: bool) -> Map<String, Value> {
+    if example {
+        return photo.settings.clone();
+    }
+    calotype_edit::compose::CROP_KEYS
+        .iter()
+        .filter_map(|k| photo.settings.get(*k).map(|v| (k.to_string(), v.clone())))
+        .collect()
 }
 
 /// RAW files directly in `dir` (not recursive), sorted by name.
@@ -92,20 +140,23 @@ pub fn scan_with_sidecars(dir: &Path, sidecars: Option<&Path>) -> Result<Vec<Fol
         if let (Some(other), Some(name)) = (sidecars, sidecar.file_name()) {
             sidecar = other.join(name);
         }
-        let (has_sidecar, settings, decisions) = match std::fs::read_to_string(&sidecar) {
-            Ok(text) => (
-                true,
-                xmp::read_develop_settings(&text),
-                xmp::read_decisions(&text),
-            ),
-            Err(_) => (false, Map::new(), Map::new()),
-        };
+        let (has_sidecar, settings, decisions, calotype_profile) =
+            match std::fs::read_to_string(&sidecar) {
+                Ok(text) => (
+                    true,
+                    xmp::read_develop_settings(&text),
+                    xmp::read_decisions(&text),
+                    xmp::calotype_profile(&text),
+                ),
+                Err(_) => (false, Map::new(), Map::new(), None),
+            };
         photos.push(FolderPhoto {
             path,
             sidecar,
             settings,
             decisions,
             has_sidecar,
+            calotype_profile,
         });
     }
     photos.sort_by(|a, b| a.path.cmp(&b.path));
@@ -206,16 +257,194 @@ pub fn write_result(
     } else {
         xmp::new_sidecar(settings, profile)
     };
-    let tmp = photo.sidecar.with_extension("xmp.calotype-tmp");
+    write_sidecar(&photo.sidecar, &text)
+}
+
+/// Replace a sidecar in one step (a crash never leaves half a file).
+pub fn write_sidecar(sidecar: &Path, text: &str) -> Result<()> {
+    let tmp = sidecar.with_extension("xmp.calotype-tmp");
     std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &photo.sidecar)
-        .with_context(|| format!("cannot write {}", photo.sidecar.display()))?;
-    Ok(())
+    std::fs::rename(&tmp, sidecar).with_context(|| format!("cannot write {}", sidecar.display()))
+}
+
+/// Where a folder Shoot keeps the sidecars of before its runs.
+const BACKUP_DIR: &str = ".calotype/backup";
+/// Marks, in a run's backup, a sidecar the run created (undo removes it).
+const CREATED: &str = ".created";
+
+/// One run of writing results into a folder Shoot (ADR 014): the previous sidecar of every
+/// Photo it writes is kept, so the run can be undone.
+pub struct Run {
+    backup: PathBuf,
+}
+
+impl Run {
+    /// Start a run over the Shoot in `dir`; `id` names it (a time stamp: later sorts last).
+    pub fn start(dir: &Path, id: &str) -> Result<Run> {
+        let backup = dir.join(BACKUP_DIR).join(id);
+        std::fs::create_dir_all(&backup)
+            .with_context(|| format!("cannot create {}", backup.display()))?;
+        Ok(Run { backup })
+    }
+
+    /// Write a result, keeping what the sidecar was before (once per run).
+    pub fn write(
+        &self,
+        photo: &FolderPhoto,
+        settings: &Map<String, Value>,
+        profile: &str,
+    ) -> Result<()> {
+        let name = photo
+            .sidecar
+            .file_name()
+            .context("sidecar without a file name")?;
+        let kept = self.backup.join(name);
+        let created = kept.with_extension(format!("xmp{CREATED}"));
+        if !kept.exists() && !created.exists() {
+            if photo.sidecar.exists() {
+                std::fs::copy(&photo.sidecar, &kept)?;
+            } else {
+                std::fs::write(&created, "")?;
+            }
+        }
+        write_result(photo, settings, profile)
+    }
+}
+
+/// Undo the last run in the Shoot at `dir`: every sidecar it wrote is as before (one it
+/// created is removed). Returns the run's id and how many sidecars were restored; `None` when
+/// there is no run. The engine still holds the run's results — a Photo restored this way
+/// reads as corrected, never as Calotype's.
+pub fn undo_last_run(dir: &Path) -> Result<Option<(String, usize)>> {
+    let backups = dir.join(BACKUP_DIR);
+    let mut runs: Vec<PathBuf> = match std::fs::read_dir(&backups) {
+        Ok(entries) => entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.is_dir())
+            .collect(),
+        Err(_) => return Ok(None),
+    };
+    runs.sort();
+    let Some(run) = runs.pop() else {
+        return Ok(None);
+    };
+    let mut restored = 0;
+    for entry in std::fs::read_dir(&run)? {
+        let kept = entry?.path();
+        let Some(name) = kept.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if let Some(sidecar) = name.strip_suffix(CREATED) {
+            let _ = std::fs::remove_file(dir.join(sidecar));
+        } else {
+            let text = std::fs::read_to_string(&kept)?;
+            write_sidecar(&dir.join(name), &text)?;
+        }
+        restored += 1;
+    }
+    let id = run
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_owned();
+    std::fs::remove_dir_all(&run)?;
+    Ok(Some((id, restored)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn photo(dir: &Path, name: &str, sidecar: Option<&str>) -> FolderPhoto {
+        std::fs::write(dir.join(name), b"raw").unwrap();
+        if let Some(text) = sidecar {
+            std::fs::write(xmp::sidecar_path(&dir.join(name)), text).unwrap();
+        }
+        scan(dir)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.path.ends_with(name))
+            .unwrap()
+    }
+
+    fn exposure(v: f64) -> Map<String, Value> {
+        let mut m = Map::new();
+        m.insert("Exposure2012".into(), serde_json::json!(v));
+        m
+    }
+
+    #[test]
+    fn an_apply_sorts_examples_targets_and_kept_photos() {
+        let dir = tempfile::tempdir().unwrap();
+        let own = xmp::new_sidecar(&exposure(0.5), "x").replace("calotype:Profile=\"x\"\n", "");
+        let ours = xmp::new_sidecar(&exposure(0.3), "Wedding");
+        let photos = vec![
+            photo(dir.path(), "a.cr3", None),
+            photo(dir.path(), "b.cr3", Some(&own)),
+            photo(dir.path(), "c.cr3", Some(&ours)),
+        ];
+        assert_eq!(photos[2].calotype_profile.as_deref(), Some("Wedding"));
+        assert!(!photos[1].written_by_calotype());
+        let names = |list: &[FolderPhoto]| -> Vec<String> {
+            list.iter()
+                .map(|p| p.path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+
+        let plan = plan_apply(photos.clone(), true, false);
+        assert_eq!(names(&plan.examples), ["b.cr3"], "the photographer's edit");
+        assert_eq!(names(&plan.targets), ["a.cr3"]);
+        assert_eq!(names(&plan.kept), ["c.cr3"], "Calotype's own is no Example");
+
+        let plan = plan_apply(photos.clone(), true, true);
+        assert_eq!(
+            names(&plan.targets),
+            ["a.cr3", "c.cr3"],
+            "overwritten when forced"
+        );
+
+        let plan = plan_apply(photos, false, false);
+        assert!(plan.examples.is_empty());
+        assert_eq!(names(&plan.kept), ["b.cr3", "c.cr3"]);
+    }
+
+    #[test]
+    fn a_target_is_registered_with_its_crop_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut p = photo(dir.path(), "a.cr3", None);
+        p.settings = exposure(0.5);
+        p.settings
+            .insert("CropAngle".into(), serde_json::json!(1.5));
+        assert_eq!(registered_settings(&p, true).len(), 2);
+        let target = registered_settings(&p, false);
+        assert_eq!(target.keys().collect::<Vec<_>>(), ["CropAngle"]);
+    }
+
+    #[test]
+    fn the_last_run_can_be_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = xmp::new_sidecar(&exposure(0.5), "x");
+        let edited = photo(dir.path(), "a.cr3", Some(&before));
+        let fresh = photo(dir.path(), "b.cr3", None);
+        assert_eq!(undo_last_run(dir.path()).unwrap(), None, "no run yet");
+
+        let run = Run::start(dir.path(), "2026-12-02T10-00-00").unwrap();
+        for p in [&edited, &fresh] {
+            run.write(p, &exposure(1.0), "Wedding").unwrap();
+            // Written twice in one run: the backup stays the state before the run.
+            run.write(p, &exposure(1.5), "Wedding").unwrap();
+        }
+        assert!(fresh.sidecar.exists());
+        assert_ne!(std::fs::read_to_string(&edited.sidecar).unwrap(), before);
+        // The RAW scan ignores the backup folder.
+        assert_eq!(scan(dir.path()).unwrap().len(), 2);
+
+        let undone = undo_last_run(dir.path()).unwrap();
+        assert_eq!(undone, Some(("2026-12-02T10-00-00".to_owned(), 2)));
+        assert_eq!(std::fs::read_to_string(&edited.sidecar).unwrap(), before);
+        assert!(!fresh.sidecar.exists(), "a sidecar the run created is gone");
+        assert_eq!(undo_last_run(dir.path()).unwrap(), None);
+    }
 
     #[test]
     fn photo_dirs_skip_previews_and_metadata() {

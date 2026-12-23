@@ -554,7 +554,8 @@ end
 
 --- A Shoot's photos (the folder's own, not its subfolders'), in capture order: uuid, file
 --- name, format, rating, pick, colour label, capture time and the develop keys args.keys names
---- (the Bridge asks with the keys a photo's state is read from).
+--- (the Bridge asks with the keys a photo's state is read from). With args.full also what a
+--- job is run from: the original file, the EXIF snapshot and all develop settings.
 function Commands.folder_photos(catalog, args)
   local folder = findFolder(catalog, args.path)
   if not folder then error("no folder " .. tostring(args.path)) end
@@ -562,7 +563,7 @@ function Commands.folder_photos(catalog, args)
   local keys = type(args.keys) == "table" and args.keys or {}
   local photos = folder:getPhotos(false)
   local raw = catalog:batchGetRawMetadata(photos, { "uuid", "fileFormat", "rating", "pickStatus",
-    "dateTimeOriginal", "isVirtualCopy", "colorNameForLabel" })
+    "dateTimeOriginal", "isVirtualCopy", "colorNameForLabel", "path" })
   local names = catalog:batchGetFormattedMetadata(photos, { "fileName", "copyName" })
   local out = {}
   for _, photo in ipairs(photos) do
@@ -576,6 +577,12 @@ function Commands.folder_photos(catalog, args)
       label = m.colorNameForLabel,
       virtual_copy = m.isVirtualCopy, captured = m.dateTimeOriginal, settings = settings,
     })
+    if args.full then
+      local full = out[#out]
+      full.file_path = m.path
+      full.exif_snapshot = PhotoData.exifSnapshot(photo)
+      full.develop_settings = Json.object(all)
+    end
   end
   table.sort(out, function(a, b)
     if (a.captured or 0) ~= (b.captured or 0) then return (a.captured or 0) < (b.captured or 0) end

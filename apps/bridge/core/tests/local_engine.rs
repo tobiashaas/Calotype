@@ -310,3 +310,104 @@ async fn culling_is_refused_with_a_code() {
         (Some("failed"), Some("not_supported"))
     );
 }
+
+/// A Shoot in a folder on disk (ADR 014), through the same seam as a Lightroom one: added,
+/// read with every Photo's state, applied by the Bridge (which writes the sidecars itself and
+/// keeps the ones of before), and undone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_shoot_is_applied_and_undone_by_the_bridge() {
+    use calotype_bridge_core::xmp;
+    let dir = tempfile::tempdir().unwrap();
+    let st = state(dir.path());
+    let shoot = dir.path().join("2026-06-14 Wedding");
+    std::fs::create_dir_all(&shoot).unwrap();
+    // Six of the photographer's own edits (one with a German colour label), four untouched.
+    for i in 0..10u32 {
+        let raw = shoot.join(format!("IMG_{i:04}.dng"));
+        // The camera preview a RAW embeds (large enough to count as one).
+        let img = image::RgbImage::from_fn(480, 320, |x, y| {
+            let base = 40 + (i * 13) % 160;
+            image::Rgb([
+                (base + x / 8) as u8,
+                (base / 2 + y / 4) as u8,
+                (200 - base / 2) as u8,
+            ])
+        });
+        let mut jpeg = Vec::new();
+        img.write_to(&mut Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .unwrap();
+        std::fs::write(&raw, jpeg).unwrap();
+        if i < 6 {
+            let settings = edited(i).as_object().unwrap().clone();
+            let mut sidecar =
+                xmp::new_sidecar(&settings, "x").replace("    calotype:Profile=\"x\"\n", "");
+            if i == 0 {
+                sidecar =
+                    sidecar.replacen("<rdf:Description", "<rdf:Description xmp:Label=\"Grün\"", 1);
+            }
+            std::fs::write(xmp::sidecar_path(&raw), sidecar).unwrap();
+        }
+    }
+    let path = shoot.display().to_string();
+    let body = |extra: Value| {
+        let mut b = json!({ "path": path });
+        b.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        Some(b)
+    };
+
+    // Not added yet: it would be looked for in Lightroom.
+    let (s, r) = call(&st, "POST", "/v1/shoots/apply", body(json!({}))).await;
+    assert_eq!(
+        (s, r["code"].as_str()),
+        (StatusCode::CONFLICT, Some("not_a_folder_shoot"))
+    );
+    let (s, _) = call(&st, "POST", "/v1/shoots", body(json!({}))).await;
+    assert_eq!(s, StatusCode::CREATED);
+    let (_, list) = call(&st, "GET", "/v1/shoots", None).await;
+    assert_eq!(list["folders"], json!([path]));
+
+    let uri = format!("/v1/shoots/photos?path={}", path.replace(' ', "%20"));
+    let (s, read) = call(&st, "GET", &uri, None).await;
+    assert_eq!(s, StatusCode::OK, "{read}");
+    let photos = read["photos"].as_array().unwrap();
+    assert_eq!(photos.len(), 10);
+    assert_eq!(photos[0]["name"], "IMG_0000.dng");
+    assert_eq!(
+        photos[0]["label"], "green",
+        "the label's text as its colour"
+    );
+    assert!(photos.iter().all(|p| p["state"] == "open"));
+
+    // No profile: the Shoot's own edits set the look for the four untouched Photos.
+    let (s, job) = call(&st, "POST", "/v1/shoots/apply", body(json!({}))).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{job}");
+    let done = finish(&st, &job).await;
+    assert_eq!(done["status"], "completed", "{done}");
+    for i in 0..10u32 {
+        let sidecar = xmp::sidecar_path(&shoot.join(format!("IMG_{i:04}.dng")));
+        let text = std::fs::read_to_string(&sidecar).unwrap();
+        assert_eq!(
+            xmp::calotype_profile(&text).as_deref(),
+            (i >= 6).then_some("own edits"),
+            "photo {i}: only the targets are written"
+        );
+    }
+    let (_, read) = call(&st, "GET", &uri, None).await;
+    let states: Vec<&str> = read["photos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(&states[6..], ["applied"; 4], "{states:?}");
+
+    let (s, undone) = call(&st, "POST", "/v1/shoots/undo", body(json!({}))).await;
+    assert_eq!((s, &undone["restored"]), (StatusCode::OK, &json!(4)));
+    assert!(!xmp::sidecar_path(&shoot.join("IMG_0009.dng")).exists());
+    assert!(
+        xmp::sidecar_path(&shoot.join("IMG_0000.dng")).exists(),
+        "an Example stays"
+    );
+}

@@ -207,6 +207,9 @@ function Actions.apply(catalog, photos, profile, progress, options)
     learn_from_edits = options.learnFromEdits or nil,
     consistent_series = options.consistentSeries or nil,
     base_preset = options.look,                -- only sent when a look was chosen
+    -- The engine plans a fresh start itself (no examples, no own crop); the reset above
+    -- stays for engines that do not know the field.
+    fresh = options.fresh or nil,
   }
   if not job then return result(false, "Calotype", jobErr) end
   Log.info("edit job %s queued with %d photos", job.job_id, #reg.uuids)
@@ -245,6 +248,7 @@ function Actions.apply(catalog, photos, profile, progress, options)
     if not presets[id] then missingPresets = missingPresets + 1 end
   end
   local applied, appliedUuids, straightened, keptCrop, masksAdded, edited = 0, {}, 0, 0, 0, {}
+  local examples, noPreview = 0, 0
   local learnedFor = {}   -- photo → learned strengths, set once Lightroom detected the masks
   if anyRetouch then
     -- Own transaction: Lightroom applies settings at the end of a transaction, so removing our
@@ -275,6 +279,10 @@ function Actions.apply(catalog, photos, profile, progress, options)
         edited[#edited + 1] = photo
         applied = applied + 1
         appliedUuids[#appliedUuids + 1] = r.lr_catalog_uuid
+      elseif r.no_result == "example" then
+        examples = examples + 1
+      elseif r.no_result == "no_preview" then
+        noPreview = noPreview + 1
       end
     end
   end, { timeout = 60 })
@@ -311,7 +319,15 @@ function Actions.apply(catalog, photos, profile, progress, options)
     end
     notes[#notes + 1] = LOC("$$$/Calotype/Retouch/Snapshot/Hint=The original is kept as the snapshot \"^1\".", Retouch.SNAPSHOT)
   end
-  if applied < #reg.uuids and options.learnFromEdits then
+  if examples + noPreview > 0 then
+    -- The engine said why (newer engines): one note per reason.
+    if examples > 0 then
+      notes[#notes + 1] = LOC("$$$/Calotype/Apply/ExamplesOnly=^1 photos stayed as they are: your edited photos set the look.", examples)
+    end
+    if noPreview > 0 then
+      notes[#notes + 1] = LOC("$$$/Calotype/Apply/NoResult=^1 photos got no result (no usable preview).", noPreview)
+    end
+  elseif applied < #reg.uuids and options.learnFromEdits then
     notes[#notes + 1] = LOC("$$$/Calotype/Apply/Examples=^1 photos stayed as they are: your edited photos set the look (or a photo had no usable preview).",
       #reg.uuids - applied)
   elseif applied < #reg.uuids then

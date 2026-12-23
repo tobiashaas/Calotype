@@ -20,9 +20,9 @@ use crate::db::{JobRow, PhotoRow};
 pub struct PhotoInput {
     pub uuid: String,
     pub jpeg: Vec<u8>,
+    /// Its `exif_snapshot` is the whole camera record (`exif::camera_record`): the
+    /// Workspace's values completed from the file, the Measured colour temperature included.
     pub photo: PhotoRow,
-    /// The camera's measured colour temperature, read from the RAW (absent for other files).
-    pub measured_kelvin: Option<u32>,
 }
 
 /// What came of preparing a photo.
@@ -78,8 +78,66 @@ impl ViewError {
     }
 }
 
+/// A Photo's state for the window (GLOSSARY): the one list of its names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// No result of Calotype's.
+    Open,
+    /// Still holds Calotype's latest result.
+    Applied,
+    /// Still holds it and carries the Profile's Marker.
+    Accepted,
+    /// Changed since Calotype's latest result: a Correction.
+    Corrected,
+    /// A file Calotype does not edit.
+    Unsupported,
+}
+
+impl State {
+    pub const ALL: [State; 5] = [
+        State::Open,
+        State::Applied,
+        State::Accepted,
+        State::Corrected,
+        State::Unsupported,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Open => "open",
+            State::Applied => "applied",
+            State::Accepted => "accepted",
+            State::Corrected => "corrected",
+            State::Unsupported => "unsupported",
+        }
+    }
+}
+
+/// Every failure code the Bridge hands to the plugin or the window: a job's (`failure_code`
+/// of `GET /v1/jobs/{id}`) and a route's (`code` in an error body). One list; a test keeps the
+/// window's hints and the contract in step with it.
+pub const FAILURE_CODES: &[&str] = &[
+    "no_examples",
+    "profile_not_ready",
+    "too_few_photos",
+    "processing_error",
+    "not_supported",
+    "not_on_server_engine",
+    "profile_not_found",
+    "nothing_to_learn",
+    "lightroom_not_connected",
+    "lightroom_timeout",
+    "lightroom_failed",
+    "invalid_request",
+    "nothing_to_apply",
+    "not_a_folder_shoot",
+    "folder_unreadable",
+    "folder_write_failed",
+];
+
 /// A photo's state for the window and the profile of Calotype's latest result for it.
-pub type PhotoState = (&'static str, Option<String>);
+pub type PhotoState = (State, Option<String>);
 
 pub enum Engine {
     Remote(RemoteEngine),
@@ -189,32 +247,71 @@ impl Engine {
         }
     }
 
-    pub async fn update_profile(
-        &self,
-        profile_id: &str,
-        body: &Value,
-    ) -> Result<ServerAnswer, reqwest::Error> {
+    pub async fn update_profile(&self, profile_id: &str, body: &Value) -> ProfileAnswer {
         match self {
-            Engine::Remote(e) => e.api.update_profile(profile_id, body).await,
-            Engine::Local(e) => Ok(e
+            Engine::Remote(e) => e.api.update_profile(profile_id, body).await.into(),
+            Engine::Local(e) => e
                 .update_profile(profile_id, body)
-                .unwrap_or_else(local_failure)),
+                .unwrap_or_else(|e| ProfileAnswer::Failed(format!("{e:#}"))),
         }
     }
 
-    pub async fn delete_profile(&self, profile_id: &str) -> Result<ServerAnswer, reqwest::Error> {
+    pub async fn delete_profile(&self, profile_id: &str) -> ProfileAnswer {
         match self {
-            Engine::Remote(e) => e.api.delete_profile(profile_id).await,
-            Engine::Local(e) => Ok(e.delete_profile(profile_id).unwrap_or_else(local_failure)),
+            Engine::Remote(e) => e.api.delete_profile(profile_id).await.into(),
+            Engine::Local(e) => e
+                .delete_profile(profile_id)
+                .unwrap_or_else(|e| ProfileAnswer::Failed(format!("{e:#}"))),
         }
     }
 }
 
-/// A store error of the local engine as the server's 500.
-fn local_failure(e: anyhow::Error) -> ServerAnswer {
-    ServerAnswer {
-        status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
-        body: json!({ "detail": format!("{e:#}") }),
+/// What came of renaming, re-marking or deleting a Profile — in the Bridge's own words, so an
+/// engine need not speak HTTP to answer.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProfileAnswer {
+    /// The Profile as it is now.
+    Profile(Value),
+    Deleted,
+    NotFound,
+    /// The change was refused: why.
+    Invalid(String),
+    /// The server refused it with a status of its own.
+    Refused {
+        status: u16,
+        detail: String,
+    },
+    /// The engine could not do it (store error, server unreachable or failing).
+    Failed(String),
+}
+
+/// The server's answer in the Bridge's words.
+impl From<Result<ServerAnswer, reqwest::Error>> for ProfileAnswer {
+    fn from(answer: Result<ServerAnswer, reqwest::Error>) -> Self {
+        let answer = match answer {
+            Ok(a) => a,
+            Err(e) => return ProfileAnswer::Failed(e.to_string()),
+        };
+        let status = answer.status;
+        if status == reqwest::StatusCode::NO_CONTENT {
+            return ProfileAnswer::Deleted;
+        }
+        if status.is_success() {
+            return ProfileAnswer::Profile(answer.body);
+        }
+        let detail = match &answer.body["detail"] {
+            Value::String(s) => s.clone(),
+            Value::Null => format!("server API answered {status}"),
+            other => other.to_string(),
+        };
+        if status.is_client_error() {
+            ProfileAnswer::Refused {
+                status: status.as_u16(),
+                detail,
+            }
+        } else {
+            ProfileAnswer::Failed(detail)
+        }
     }
 }
 
@@ -232,7 +329,7 @@ impl RemoteEngine {
     }
 
     async fn prepare(&self, input: PhotoInput) -> Prepared {
-        let metadata = upload_metadata(&input.uuid, input.photo, input.measured_kelvin);
+        let metadata = upload_metadata(&input.uuid, input.photo);
         match self.api.upload_photo(input.jpeg, &metadata).await {
             Ok(created) => Prepared::Ready(created.photo_id),
             Err(ApiError::Transient(msg)) => Prepared::Later(msg),
@@ -306,30 +403,14 @@ fn failure(e: ApiError) -> Step {
     }
 }
 
-/// The EXIF snapshot plus what the camera measured as colour temperature (read from the RAW;
-/// absent for files without one). Shoot calibration uses it as a feature for temperature.
-fn with_measured_light(exif: Value, light: Option<u32>) -> Value {
-    match (exif, light) {
-        (Value::Object(mut map), Some(kelvin)) => {
-            map.insert("wb_measured_kelvin".into(), json!(kelvin));
-            Value::Object(map)
-        }
-        (Value::Null, Some(kelvin)) => json!({ "wb_measured_kelvin": kelvin }),
-        (exif, _) => exif,
-    }
-}
-
 /// The upload metadata (photo-upload-v1): the plugin's extra fields, then the Bridge's own
 /// (they win over an extra field of the same name).
-fn upload_metadata(uuid: &str, photo: PhotoRow, light: Option<u32>) -> Value {
+fn upload_metadata(uuid: &str, photo: PhotoRow) -> Value {
     let mut metadata = photo.extra.as_object().cloned().unwrap_or_default();
     for (key, value) in [
         ("schema_version", json!("photo-upload-v1")),
         ("lr_catalog_uuid", json!(uuid)),
-        (
-            "exif_snapshot",
-            with_measured_light(photo.exif_snapshot, light),
-        ),
+        ("exif_snapshot", photo.exif_snapshot),
         ("lr_develop_settings", photo.lr_develop_settings),
         ("lr_metadata", photo.lr_metadata),
     ] {

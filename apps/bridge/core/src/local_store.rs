@@ -171,6 +171,13 @@ impl LocalStore {
              WHERE status IN ('queued', 'running')",
             [],
         )?;
+        // Nor will its Profile: one with an earlier model stays usable, a new one failed.
+        conn.execute(
+            "UPDATE profiles SET failure_reason = 'interrupted: the Bridge stopped while the \
+             profile trained', status = CASE WHEN model_json IS NULL THEN 'failed' ELSE 'ready' END
+             WHERE status = 'training'",
+            [],
+        )?;
         Ok(Self { conn })
     }
 
@@ -397,6 +404,18 @@ impl LocalStore {
         Ok(())
     }
 
+    /// The profile a train job was accepted for (none: no such train job).
+    pub fn train_job_profile(&self, job_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT profile_id FROM train_jobs WHERE job_id = ?1",
+                [job_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Earlier train jobs of a profile, oldest first: (photo ids, untouched, accepted).
     pub fn train_jobs(&self, profile_id: &str) -> Result<Vec<TrainJob>> {
         let mut stmt = self.conn.prepare(
@@ -499,5 +518,39 @@ impl LocalStore {
                 },
             )
             .optional()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The Bridge stopped while a Profile trained: on the next start the job is failed, a new
+    /// Profile too, and one with an earlier model is usable again.
+    #[test]
+    fn a_stop_during_training_leaves_no_profile_in_training() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("engine.sqlite3");
+        {
+            let store = LocalStore::open(&path).unwrap();
+            for id in ["new", "trained"] {
+                store
+                    .create_profile(id, id, "wedding", "raw", "color", &json!({}), None)
+                    .unwrap();
+            }
+            store
+                .set_profile_model("trained", &json!({"m": 1}), &json!({}))
+                .unwrap();
+            store
+                .set_profile_status("trained", "training", None)
+                .unwrap();
+            store.add_job("j", "train").unwrap();
+            store.set_job_running("j").unwrap();
+        }
+        let store = LocalStore::open(&path).unwrap();
+        assert_eq!(store.job("j").unwrap().unwrap().status, "failed");
+        assert_eq!(store.profile("new").unwrap().unwrap().status, "failed");
+        assert_eq!(store.profile("trained").unwrap().unwrap().status, "ready");
     }
 }

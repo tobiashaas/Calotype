@@ -4,9 +4,8 @@
   // and applying a Profile. Everything goes through the plugin channel or the Bridge.
   import { HugeiconsIcon } from "@hugeicons/svelte";
   import { ArrowLeft01Icon } from "@hugeicons/core-free-icons";
-  import { api, type Folder, type Profile, type Progress, type ShootPhoto } from "../lib/api";
+  import { api, type Finished, type Folder, type Profile, type Progress, type ShootPhoto } from "../lib/api";
   import FinishDialog from "./FinishDialog.svelte";
-  import { finishedShoots, type Finished } from "../lib/finished.svelte";
   import ProgressBar from "../lib/ProgressBar.svelte";
   import { t } from "../lib/strings";
 
@@ -17,8 +16,11 @@
 
   let photos = $state<ShootPhoto[] | null>(null);
   let finishing = $state(false);
+  /** The Shoot's Finish as the Bridge keeps it. */
+  let finishedAt = $state<Finished | null>(null);
   let thumbs = $state<Record<string, string>>({});
   let profiles = $state<Profile[]>([]);
+  let allProfiles = $state<Profile[]>([]);
   let profileId = $state("");
   let selected = $state<Set<string>>(new Set());
   let anchor: number | null = null;
@@ -41,7 +43,9 @@
 
   async function load() {
     try {
-      photos = (await api.shoot(folder.path)).photos;
+      const shoot = await api.shoot(folder.path);
+      photos = shoot.photos;
+      finishedAt = shoot.finished;
       error = null;
     } catch (e) {
       error = message(e);
@@ -51,6 +55,7 @@
   async function loadProfiles() {
     try {
       const all = await api.profiles();
+      allProfiles = all;
       profiles = all.filter((p) => p.status === "ready").sort((a, b) => a.name.localeCompare(b.name, "de"));
       profileId ||= profiles[0]?.profile_id ?? "";
     } catch (e) {
@@ -63,11 +68,14 @@
     loadProfiles();
   });
 
-  const finishedHere = $derived(finishedShoots[folder.path]);
+  const finishedHere = $derived.by(() => {
+    if (!finishedAt) return null;
+    const p = allProfiles.find((x) => x.profile_id === finishedAt!.profile_id);
+    return { profileName: p?.name ?? "?", version: p?.version ?? 0 };
+  });
 
-  async function finished(done: Finished | null) {
+  async function finished() {
     finishing = false;
-    if (done) finishedShoots[folder.path] = done;
     await loadProfiles();
     await load();
   }
@@ -146,7 +154,10 @@
     try {
       progress = null;
       const r = await api.apply(profile.profile_id, uuids, (p) => (progress = p));
-      notice = [r.title, r.text].filter(Boolean).join(" — ");
+      // The command ran; whether the apply itself succeeded is the action's own answer.
+      const said = [r.title, r.text].filter(Boolean).join(" — ");
+      if (r.ok === false && !r.canceled) error = said || "apply failed";
+      else notice = said;
       for (const u of uuids) delete thumbs[u];
       selected = new Set();
       await load();

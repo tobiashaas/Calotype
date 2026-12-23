@@ -548,6 +548,13 @@ test("plugin channel: a Shoot's photos with their state keys, and Lightroom's th
   eq(r.photos[1].settings.Exposure2012, 0.3, "state key")
   eq(r.photos[1].settings.Clarity2012, nil, "only the keys the Bridge asked for")
   eq(r.photos[1].label, "none", "colour label (for the accepted marker)")
+  eq(r.photos[1].file_path, nil, "no file unless the Bridge asks for the full photo")
+  ok, r = Commands.run(catalog, { command = "folder_photos",
+    args = { path = "D:/Shoot", keys = { "Exposure2012" }, full = true } }, { tests = false })
+  eq(ok, true, "the full photo: " .. tostring(r and r.error))
+  eq(r.photos[1].file_path, "D:/Shoot/a.CR3", "the original file")
+  eq(r.photos[1].exif_snapshot.iso, 400, "what the camera recorded")
+  eq(r.photos[1].develop_settings.Temperature ~= nil, true, "all develop settings")
   ok, r = Commands.run(catalog, { command = "folder_photos", args = { path = "D:/Nope" } }, { tests = false })
   eq(ok, false, "unknown folder is an error")
 

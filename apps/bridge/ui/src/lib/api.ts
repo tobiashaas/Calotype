@@ -1,5 +1,6 @@
 // The Bridge's local API, as the Lightroom plugin uses it (ADR 011): the window only asks and
 // displays; every decision stays in Rust. Address and token come from the Tauri shell.
+import { t } from "./strings";
 import { invoke } from "@tauri-apps/api/core";
 
 export interface Status {
@@ -73,6 +74,26 @@ export interface LearningPlan {
   skipped: Partial<Record<Skip, number>>;
 }
 
+/** A Shoot's Finish, kept by the Bridge: which Profile learned from it, through which job. */
+export interface Finished {
+  path: string;
+  /** Seconds since 1970. */
+  finished_at: number;
+  profile_id: string;
+  job_id: string;
+  /** How many Photos teach the Profile. */
+  learned: number;
+}
+
+/** A job in the Bridge (train, edit): its state and, when it failed, why. */
+export interface Job {
+  job_id: string;
+  status: "waiting_for_photos" | "queued" | "running" | "completed" | "failed" | string;
+  last_error: string | null;
+  failure_code: string | null;
+  profile_id: string | null;
+}
+
 /** A Photo of a Shoot with its state, as the Bridge reads it from the Shoot's Workspace. */
 export interface ShootPhoto {
   uuid: string;
@@ -144,7 +165,9 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   const text = await resp.text();
   const data = text ? JSON.parse(text) : null;
   if (!resp.ok) {
-    throw new ApiError(resp.status, data?.detail ?? data?.error ?? `HTTP ${resp.status}`, data?.code);
+    // A failure code the window has a hint for is shown as that hint, in its language.
+    const hint = data?.code ? t.failure[data.code] : undefined;
+    throw new ApiError(resp.status, hint ?? data?.detail ?? data?.error ?? `HTTP ${resp.status}`, data?.code);
   }
   return data as T;
 }
@@ -176,7 +199,23 @@ export const api = {
   folders: () => plugin<{ catalog: string; folders: Folder[] }>("folders"),
   /** A Shoot's Photos with their state; the Bridge asks the Workspace itself. */
   shoot: (path: string) =>
-    call<{ path: string; photos: ShootPhoto[] }>("GET", `/v1/shoots/photos?path=${encodeURIComponent(path)}`),
+    call<{ path: string; photos: ShootPhoto[]; finished: Finished | null }>(
+      "GET",
+      `/v1/shoots/photos?path=${encodeURIComponent(path)}`,
+    ),
+  /** Finish a Shoot: the Bridge reads it once, plans and starts the training from that plan. */
+  finishShoot: (path: string, profileId: string) =>
+    call<Finished & { plan: LearningPlan }>("POST", "/v1/shoots/finish", { path, profile_id: profileId }),
+  job: (id: string) => call<Job>("GET", `/v1/jobs/${id}`),
+  /** The Shoots that live in folders on disk (ADR 014). */
+  folderShoots: () => call<{ folders: string[] }>("GET", "/v1/shoots"),
+  /** Add a folder on disk as a Shoot; its Photos are then read from the folder. */
+  addFolderShoot: (path: string) => call<{ path: string }>("POST", "/v1/shoots", { path }),
+  /** Apply on a folder Shoot: the Bridge computes and writes the sidecars. */
+  applyFolderShoot: (path: string, options: { profile_id?: string; learn_from_edits?: boolean; overwrite?: boolean }) =>
+    call<Job>("POST", "/v1/shoots/apply", { path, ...options }),
+  /** Undo the last Apply on a folder Shoot. */
+  undoFolderShoot: (path: string) => call<{ path: string; restored: number }>("POST", "/v1/shoots/undo", { path }),
   /** What a Profile would learn from a Shoot. */
   learningPlan: (path: string, profileId: string) =>
     call<LearningPlan>(
@@ -188,14 +227,6 @@ export const api = {
   selectInLightroom: (uuids: string[]) => plugin<{ selected: number }>("select", { uuids }),
   apply: (profileId: string, uuids: string[], onProgress?: (p: Progress) => void) =>
     plugin<ApplyResult>("apply", { profile: profileId, uuids }, 3_600_000, onProgress),
-  /** Retrain a profile with these photos (its earlier photos stay), as Lightroom's train menu. */
-  train: (profile: Profile, uuids: string[], onProgress?: (p: Progress) => void) =>
-    plugin<ApplyResult>(
-      "train",
-      { profile_id: profile.profile_id, name: profile.name, uuids, marker: profile.accepted_marker ?? undefined },
-      3_600_000,
-      onProgress,
-    ),
   status: () => call<Status>("GET", "/v1/status"),
   profiles: () => call<Profile[]>("GET", "/v1/profiles"),
   renameProfile: (id: string, name: string) =>

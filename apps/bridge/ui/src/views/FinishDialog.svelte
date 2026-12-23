@@ -1,9 +1,8 @@
 <script lang="ts">
   // Finish a Shoot: a Profile learns from its finished photos (retrain, its earlier photos
-  // stay). The dialog shows the Bridge's learning plan — the same rule training uses — and
-  // decides nothing itself.
+  // stay). The dialog shows the Bridge's learning plan; Finish itself is one call — the Bridge
+  // reads the Shoot once, plans and trains from that plan. The dialog decides nothing.
   import { api, type LearningPlan, type Profile, type Progress, type ShootPhoto } from "../lib/api";
-  import type { Finished } from "../lib/finished.svelte";
   import ProgressBar from "../lib/ProgressBar.svelte";
   import MaturityBar from "../lib/MaturityBar.svelte";
   import type { Maturity } from "../lib/api";
@@ -20,8 +19,8 @@
     photos: ShootPhoto[];
     profiles: Profile[];
     onclose: () => void;
-    /** Training finished (the dialog showed it); null when it continues in the background. */
-    ondone: (done: Finished | null) => void;
+    /** The dialog is closed after a Finish was started. */
+    ondone: () => void;
   } = $props();
 
   /** The profile applied most often in this Shoot, else the first ready one. */
@@ -40,8 +39,7 @@
   let progress = $state<Progress | null>(null);
   let error = $state<string | null>(null);
   /** Shown once training is over, until the photographer closes the dialog. */
-  let done = $state<Finished | null>(null);
-  let background = $state(false);
+  let done = $state<{ profileName: string; version: number; learned: number } | null>(null);
   let after = $state<Maturity | null>(null);
   let dialog: HTMLDialogElement;
 
@@ -64,22 +62,26 @@
       .catch((e) => (error = e instanceof Error ? e.message : String(e)));
   });
 
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
   async function start() {
     if (!profile || !plan) return;
     busy = true;
     error = null;
     try {
       progress = null;
-      const uuids = plan.photos.filter((p) => p.skip !== "other_format").map((p) => p.uuid);
-      const r = await api.train(profile, uuids, (p) => (progress = p));
-      if (r.ok === false && !r.canceled) throw new Error(r.text || r.title || "training failed");
-      if (r.canceled) {
-        background = true;
-      } else {
-        const now = (await api.profiles()).find((p) => p.profile_id === profile.profile_id);
-        after = now?.maturity ?? null;
-        done = { profileName: now?.name ?? profile.name, version: now?.version ?? profile.version + 1, learned: plan.learns };
+      const started = await api.finishShoot(path, profile.profile_id);
+      plan = started.plan;
+      let job = await api.job(started.job_id);
+      while (job.status !== "completed" && job.status !== "failed") {
+        progress = { caption: t.queue[job.status] ?? job.status };
+        await sleep(1000);
+        job = await api.job(started.job_id);
       }
+      if (job.status === "failed") throw new Error(t.failure[job.failure_code ?? ""] ?? job.last_error ?? "failed");
+      const now = (await api.profiles()).find((p) => p.profile_id === profile.profile_id);
+      after = now?.maturity ?? null;
+      done = { profileName: now?.name ?? profile.name, version: now?.version ?? profile.version, learned: started.learned };
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     } finally {
@@ -87,10 +89,10 @@
     }
   }
 
-  const over = $derived(done !== null || background);
+  const over = $derived(done !== null);
 </script>
 
-<dialog bind:this={dialog} oncancel={(e) => { e.preventDefault(); if (over) ondone(done); else if (!busy) onclose(); }}>
+<dialog bind:this={dialog} oncancel={(e) => { e.preventDefault(); if (over) ondone(); else if (!busy) onclose(); }}>
   {#if done}
     <div class="done" role="status">
       <span class="check" aria-hidden="true">✓</span>
@@ -99,13 +101,7 @@
     </div>
     {#if after}<div class="mbar"><MaturityBar maturity={after} /></div>{/if}
     <div class="buttons">
-      <button class="primary" onclick={() => ondone(done)}>{t.finish.close}</button>
-    </div>
-  {:else if background}
-    <h2>{t.finish.title}</h2>
-    <p class="lead" role="status">{t.finish.background}</p>
-    <div class="buttons">
-      <button class="primary" onclick={() => ondone(null)}>{t.finish.close}</button>
+      <button class="primary" onclick={() => ondone()}>{t.finish.close}</button>
     </div>
   {:else}
   <h2>{t.finish.title}</h2>
@@ -130,7 +126,7 @@
         {#if n}<li class="no">{t.finish.skip[reason]?.(n) ?? `${n} ${reason}`}</li>{/if}
       {/each}
     </ul>
-    {#if plan.learns < 3}<p class="error">{t.finish.tooFew}</p>{/if}
+    {#if plan.learns < 1}<p class="error">{t.finish.tooFew}</p>{/if}
   {:else if !error}
     <p class="loading">{t.finish.loading}</p>
   {/if}
@@ -140,7 +136,7 @@
 
   <div class="buttons">
     <button class="ghost" onclick={onclose} disabled={busy}>{t.finish.cancel}</button>
-    <button class="primary" onclick={start} disabled={busy || !profile || !plan || plan.learns < 3}>{t.finish.start}</button>
+    <button class="primary" onclick={start} disabled={busy || !profile || !plan || plan.learns < 1}>{t.finish.start}</button>
   </div>
   {/if}
 </dialog>

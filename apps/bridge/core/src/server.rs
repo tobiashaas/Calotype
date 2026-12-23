@@ -34,6 +34,11 @@ pub fn router(state: Shared) -> Router {
         .route("/v1/photos/batch", post(register_photos))
         .route("/v1/shoots/photos", get(shoot_photos))
         .route("/v1/shoots/plan", get(shoot_plan))
+        .route("/v1/shoots", get(folder_shoots).post(add_folder_shoot))
+        .route("/v1/shoots/apply", post(shoot_apply))
+        .route("/v1/shoots/undo", post(shoot_undo))
+        .route("/v1/shoots/finish", post(shoot_finish))
+        .route("/v1/shoots/finished", get(shoots_finished))
         .route("/v1/photos/{uuid}", get(photo_state))
         .route("/v1/jobs/train", post(queue_train))
         .route("/v1/jobs/edit", post(queue_edit))
@@ -501,6 +506,10 @@ fn shoot_failure(e: crate::shoot::ShootError) -> Response {
             crate::engine::ViewError::Failed(_) => (StatusCode::INTERNAL_SERVER_ERROR, v.code()),
         },
         ShootError::UnknownProfile => (StatusCode::NOT_FOUND, "profile_not_found"),
+        ShootError::NothingToLearn => (StatusCode::CONFLICT, "nothing_to_learn"),
+        ShootError::NothingToApply => (StatusCode::CONFLICT, "nothing_to_apply"),
+        ShootError::NotAFolderShoot => (StatusCode::CONFLICT, "not_a_folder_shoot"),
+        ShootError::Folder(_) => (StatusCode::UNPROCESSABLE_ENTITY, "folder_unreadable"),
     };
     (
         status,
@@ -516,7 +525,13 @@ async fn shoot_photos(
     axum::extract::Query(q): axum::extract::Query<ShootQuery>,
 ) -> Response {
     match crate::shoot::photos(&state, &q.path).await {
-        Ok(photos) => Json(json!({ "path": q.path, "photos": photos })).into_response(),
+        Ok(photos) => {
+            let finished = match state.db().finished(&q.path) {
+                Ok(f) => f,
+                Err(e) => return internal(e),
+            };
+            Json(json!({ "path": q.path, "photos": photos, "finished": finished })).into_response()
+        }
         Err(e) => shoot_failure(e),
     }
 }
@@ -533,6 +548,98 @@ async fn shoot_plan(
     match crate::shoot::learning_plan(&state, &q.path, &profile_id).await {
         Ok(plan) => Json(plan).into_response(),
         Err(e) => shoot_failure(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct FinishReq {
+    path: String,
+    profile_id: String,
+}
+
+/// Finish a Shoot: the Profile learns from the Photos its learning plan names. Answers with
+/// the Finish, the plan and the train job to follow (`GET /v1/jobs/{job_id}`).
+async fn shoot_finish(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let req: FinishReq = match parse(body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    match crate::shoot::finish(&state, &req.path, &req.profile_id).await {
+        Ok(started) => (StatusCode::ACCEPTED, Json(started)).into_response(),
+        Err(e) => shoot_failure(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct ShootPath {
+    path: String,
+}
+
+/// Add a folder on disk as a Shoot (ADR 014: *add* — the files stay where they are).
+async fn add_folder_shoot(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let req: ShootPath = match parse(body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    if !std::path::Path::new(&req.path).is_dir() {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({ "error": "not a folder", "code": "folder_unreadable" })),
+        )
+            .into_response();
+    }
+    match state.db().add_folder_shoot(&req.path) {
+        Ok(()) => (
+            StatusCode::CREATED,
+            Json(json!({ "path": req.path, "workspace": "folder" })),
+        )
+            .into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// The Shoots that live in folders on disk.
+async fn folder_shoots(State(state): State<Shared>) -> Response {
+    match state.db().folder_shoots() {
+        Ok(paths) => Json(json!({ "folders": paths })).into_response(),
+        Err(e) => internal(e),
+    }
+}
+
+/// Apply on a folder Shoot: the Bridge computes and writes the sidecars; answers with the
+/// edit job to follow.
+async fn shoot_apply(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let req: ShootPath = match parse(body.clone()) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    let options: crate::shoot::ApplyOptions = match parse(body) {
+        Ok(o) => o,
+        Err(resp) => return resp,
+    };
+    match crate::shoot::apply(&state, &req.path, options).await {
+        Ok(job) => (StatusCode::ACCEPTED, Json(job)).into_response(),
+        Err(e) => shoot_failure(e),
+    }
+}
+
+/// Undo the last Apply on a folder Shoot.
+async fn shoot_undo(State(state): State<Shared>, Json(body): Json<Value>) -> Response {
+    let req: ShootPath = match parse(body) {
+        Ok(r) => r,
+        Err(resp) => return resp,
+    };
+    match crate::shoot::undo(&state, &req.path).await {
+        Ok(restored) => Json(json!({ "path": req.path, "restored": restored })).into_response(),
+        Err(e) => shoot_failure(e),
+    }
+}
+
+/// Every finished Shoot, latest first.
+async fn shoots_finished(State(state): State<Shared>) -> Response {
+    match state.db().finished_shoots() {
+        Ok(list) => Json(json!({ "finished": list })).into_response(),
+        Err(e) => internal(e),
     }
 }
 
@@ -554,29 +661,20 @@ fn checked_profile_id(profile_id: &str) -> Result<(), Response> {
     }
 }
 
-/// The server's answer for the plugin: success as it is (204 without body), a rejection with
-/// its status and the server's `detail` as our `error`, a server failure as 502.
-fn forwarded(answer: Result<crate::api_client::ServerAnswer, reqwest::Error>) -> Response {
-    let answer = match answer {
-        Ok(a) => a,
-        Err(e) => return error(StatusCode::BAD_GATEWAY, format!("server API: {e}")),
-    };
-    if answer.status == reqwest::StatusCode::NO_CONTENT {
-        return StatusCode::NO_CONTENT.into_response();
-    }
-    let status = StatusCode::from_u16(answer.status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    if status.is_success() {
-        return (status, Json(answer.body)).into_response();
-    }
-    let detail = match &answer.body["detail"] {
-        Value::String(s) => s.clone(),
-        Value::Null => format!("server API answered {status}"),
-        other => other.to_string(),
-    };
-    if status.is_client_error() {
-        error(status, detail)
-    } else {
-        error(StatusCode::BAD_GATEWAY, format!("server API: {detail}"))
+/// An engine's answer on a Profile for the plugin and the window: the Profile, 204 for a
+/// delete, a refusal with its reason as our `error`, an engine failure as 502.
+fn profile_answer(answer: crate::engine::ProfileAnswer) -> Response {
+    use crate::engine::ProfileAnswer;
+    match answer {
+        ProfileAnswer::Profile(profile) => Json(profile).into_response(),
+        ProfileAnswer::Deleted => StatusCode::NO_CONTENT.into_response(),
+        ProfileAnswer::NotFound => error(StatusCode::NOT_FOUND, "profile not found"),
+        ProfileAnswer::Invalid(why) => error(StatusCode::UNPROCESSABLE_ENTITY, why),
+        ProfileAnswer::Refused { status, detail } => error(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+            detail,
+        ),
+        ProfileAnswer::Failed(why) => error(StatusCode::BAD_GATEWAY, format!("server API: {why}")),
     }
 }
 
@@ -595,7 +693,7 @@ async fn update_profile(
             format!("accepted_marker: {msg}"),
         );
     }
-    forwarded(state.engine.update_profile(&profile_id, &body).await)
+    profile_answer(state.engine.update_profile(&profile_id, &body).await)
 }
 
 /// Soft-delete a profile on the server (hidden from list and apply; nothing removed).
@@ -603,7 +701,7 @@ async fn delete_profile(State(state): State<Shared>, Path(profile_id): Path<Stri
     if let Err(resp) = checked_profile_id(&profile_id) {
         return resp;
     }
-    forwarded(state.engine.delete_profile(&profile_id).await)
+    profile_answer(state.engine.delete_profile(&profile_id).await)
 }
 
 // ---- automation (opt-in end-to-end test channel, see automation.rs) -------------

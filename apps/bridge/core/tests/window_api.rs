@@ -235,6 +235,18 @@ fn shoot_fixture(dir: &std::path::Path) -> Arc<AppState> {
                     { "uuid": "empty", "name": "5.CR3", "format_type": "raw", "settings": {} },
                     { "uuid": "video", "name": "6.MP4", "settings": {} },
                 ]);
+                // Asked for the full Photo, the plugin adds file, EXIF and all settings.
+                let mut photos = photos;
+                if cmd.args["full"] == true {
+                    for p in photos.as_array_mut().unwrap() {
+                        let name = p["name"].as_str().unwrap().to_owned();
+                        p["develop_settings"] = p["settings"].clone();
+                        p["exif_snapshot"] = serde_json::json!({ "iso": 400 });
+                        if name != "1.CR3" {
+                            p["file_path"] = serde_json::json!(format!("D:/Shoot/{name}"));
+                        }
+                    }
+                }
                 plugin
                     .automation
                     .finish(cmd.id, true, serde_json::json!({ "photos": photos }));
@@ -311,6 +323,54 @@ async fn the_learning_plan_says_what_teaches_and_why_not() {
         "GET",
         "/v1/shoots/plan?path=D:/Shoot&profile_id=nope",
         None,
+    )
+    .await;
+    assert_eq!(
+        (code, r["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("profile_not_found"))
+    );
+}
+
+/// Finish is one operation of the Bridge: one read of the Shoot gives the plan and the train
+/// job over exactly the Photos that teach; the Finish is kept.
+#[tokio::test]
+async fn finishing_a_shoot_trains_from_its_learning_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let st = shoot_fixture(dir.path());
+    let (code, r) = send(
+        &st,
+        "POST",
+        "/v1/shoots/finish",
+        Some(serde_json::json!({ "path": "D:/Shoot", "profile_id": "profile-1" })),
+    )
+    .await;
+    assert_eq!(code, StatusCode::ACCEPTED, "{r}");
+    assert_eq!(r["plan"]["learns"], 4);
+    let job = st.db().job(r["job_id"].as_str().unwrap()).unwrap().unwrap();
+    assert_eq!(job.kind, "train");
+    // "new" teaches but has no file in this Workspace answer: it cannot be prepared.
+    assert_eq!(job.lr_catalog_uuids, vec!["kept-green", "moved", "empty"]);
+    assert_eq!(job.request["profile_id"], "profile-1");
+    assert_eq!(
+        job.request["accepted_lr_catalog_uuids"],
+        serde_json::json!(["kept-green"]),
+        "the Marker's photos are Accepted"
+    );
+    assert_eq!(r["learned"], 3);
+    let photo = st.db().photo("moved").unwrap().unwrap();
+    assert_eq!(photo.file_path, "D:/Shoot/4.CR3");
+    assert_eq!(photo.lr_develop_settings["Exposure2012"], 0.8);
+
+    let (_, shoot) = send(&st, "GET", "/v1/shoots/photos?path=D:/Shoot", None).await;
+    assert_eq!(shoot["finished"]["profile_id"], "profile-1");
+    let (_, all) = send(&st, "GET", "/v1/shoots/finished", None).await;
+    assert_eq!(all["finished"][0]["path"], "D:/Shoot");
+
+    let (code, r) = send(
+        &st,
+        "POST",
+        "/v1/shoots/finish",
+        Some(serde_json::json!({ "path": "D:/Shoot", "profile_id": "nope" })),
     )
     .await;
     assert_eq!(

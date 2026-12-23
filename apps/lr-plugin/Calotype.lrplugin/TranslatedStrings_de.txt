@@ -98,6 +98,7 @@
 "$$$/Calotype/Apply/OwnEditsItem=Ohne Profil: nur von den Fotos lernen, die ich schon bearbeitet habe"
 "$$$/Calotype/Apply/NoExamplesTitle=Nichts zum Lernen da"
 "$$$/Calotype/Apply/NoExamples=Keines der ausgewählten Fotos ist bisher bearbeitet. Bearbeite ein paar typische Fotos des Shootings, wähle sie zusammen mit den übrigen aus und versuche es noch einmal."
+"$$$/Calotype/Apply/ExamplesOnly=^1 Fotos sind unverändert geblieben: Deine bearbeiteten Fotos haben den Look vorgegeben."
 "$$$/Calotype/Apply/NoResult=^1 Fotos haben kein Ergebnis bekommen (keine verwendbare Vorschau)."
 "$$$/Calotype/Apply/WrongType=^1 Fotos wurden übersprungen, weil sie kein ^2 sind."
 "$$$/Calotype/Apply/DoneTitle=„^1“ auf ^2 Fotos angewendet"

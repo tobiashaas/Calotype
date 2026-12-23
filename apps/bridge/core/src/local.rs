@@ -19,12 +19,10 @@ use calotype_edit::sliders::{FormatType, Sliders};
 use calotype_edit::Settings;
 use calotype_models::faces::YuNet;
 use calotype_models::features::{histstats_face_v2, FaceFinder};
-use reqwest::StatusCode;
 use serde_json::{json, Value};
 
-use crate::api_client::ServerAnswer;
 use crate::db::JobRow;
-use crate::engine::{PhotoInput, Prepared, Step};
+use crate::engine::{PhotoInput, Prepared, ProfileAnswer, Step};
 use crate::local_store::{LocalStore, StoredJob};
 
 /// Rust's features differ slightly from Python's (resamplers): a version of their own, so they
@@ -52,7 +50,7 @@ enum VectorError {
 }
 
 /// The run of a job, done on a blocking thread.
-type Work = Box<dyn FnOnce(&Inner) -> Result<()> + Send>;
+type Work = Box<dyn FnOnce(&Inner) + Send>;
 
 /// Where faces come from: YuNet (downloaded on first use) or a stand-in (tests).
 enum Faces {
@@ -75,10 +73,6 @@ pub struct LocalEngine {
 
 fn lock(m: &Mutex<LocalStore>) -> MutexGuard<'_, LocalStore> {
     m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-fn answer(status: StatusCode, body: Value) -> ServerAnswer {
-    ServerAnswer { status, body }
 }
 
 fn failed(reason: impl Into<String>, code: Option<&str>) -> Step {
@@ -219,10 +213,11 @@ impl LocalEngine {
         uuid: &str,
         settings: &Value,
         format: FormatType,
-    ) -> Result<(&'static str, Option<String>)> {
+    ) -> Result<crate::engine::PhotoState> {
+        use crate::engine::State;
         let results = lock(&self.inner.store).results_for_photo(uuid)?;
         let Some(applied) = results.first() else {
-            return Ok(("open", None));
+            return Ok((State::Open, None));
         };
         let earlier: Vec<Settings> = results[1..]
             .iter()
@@ -234,7 +229,11 @@ impl LocalEngine {
             format,
             &earlier,
         );
-        let state = if unchanged { "applied" } else { "corrected" };
+        let state = if unchanged {
+            State::Applied
+        } else {
+            State::Corrected
+        };
         Ok((state, applied.profile_id.clone()))
     }
 
@@ -274,17 +273,18 @@ impl LocalEngine {
     /// profile ends `ready` with a model, or `failed` with the reason (too few photos …).
     pub fn train_now(&self, profile_id: &str) -> Result<StoredJob> {
         let job_id = uuid::Uuid::new_v4().to_string();
-        {
+        // A profile that has a model stays usable when this training fails.
+        let had_model = {
             let store = lock(&self.inner.store);
             store.add_job(&job_id, "train")?;
             store.set_job_running(&job_id)?;
+            let had_model = store
+                .profile(profile_id)?
+                .is_some_and(|p| p.model.is_some());
             store.set_profile_status(profile_id, "training", None)?;
-        }
-        if let Err(e) = run_train(&self.inner, &job_id, profile_id, false, &Value::Null) {
-            let store = lock(&self.inner.store);
-            store.fail_job(&job_id, &format!("{e:#}"), "processing_error")?;
-            store.set_profile_status(profile_id, "failed", Some(&format!("{e:#}")))?;
-        }
+            had_model
+        };
+        run_train(&self.inner, &job_id, profile_id, had_model);
         lock(&self.inner.store)
             .job(&job_id)?
             .ok_or_else(|| anyhow::anyhow!("job {job_id} vanished"))
@@ -299,16 +299,10 @@ impl LocalEngine {
                 Err(VectorError::NoFaceModel(e)) => return Prepared::Later(e),
                 Err(VectorError::Unreadable(e)) => return Prepared::Failed(e),
             };
-            let mut snapshot = input.photo.exif_snapshot.clone();
-            if let (Some(k), Some(map)) = (input.measured_kelvin, snapshot.as_object_mut()) {
-                map.insert("wb_measured_kelvin".into(), json!(k));
-            } else if let Some(k) = input.measured_kelvin {
-                snapshot = json!({ "wb_measured_kelvin": k });
-            }
             match lock(&inner.store).put_photo(
                 &input.uuid,
                 &input.photo.lr_develop_settings,
-                &snapshot,
+                &input.photo.exif_snapshot,
                 &vector,
                 FEATURE_VERSION,
             ) {
@@ -322,20 +316,48 @@ impl LocalEngine {
 
     pub async fn submit(&self, job: &JobRow, photo_ids: Vec<String>) -> Step {
         let request = job.request.clone();
-        let job_id = uuid::Uuid::new_v4().to_string();
-        let (profile_id, work): (Option<String>, Work) = match job.kind.as_str() {
-            "train" => match self.accept_train(&job_id, &request, &photo_ids) {
-                Ok((profile_id, retrain)) => {
-                    let (jid, pid) = (job_id.clone(), profile_id.clone());
-                    (
-                        Some(profile_id),
-                        Box::new(move |inner: &Inner| {
-                            run_train(inner, &jid, &pid, retrain, &request)
-                        }),
-                    )
+        // The outbox's key is the job's id here: a job handed over twice (the Bridge stopped
+        // before the outbox recorded it, or the first try ended `Later`) is taken once.
+        let job_id = if job.idempotency_key.is_empty() {
+            uuid::Uuid::new_v4().to_string()
+        } else {
+            job.idempotency_key.clone()
+        };
+        let earlier = {
+            let store = lock(&self.inner.store);
+            match (store.job(&job_id), store.train_job_profile(&job_id)) {
+                (Ok(Some(_)), Ok(profile)) => {
+                    return Step::Submitted {
+                        engine_job_id: job_id,
+                        profile_id: profile
+                            .or_else(|| request["profile_id"].as_str().map(str::to_owned)),
+                    }
                 }
-                Err(step) => return step,
-            },
+                (Ok(None), Ok(profile)) => profile,
+                (Err(e), _) | (_, Err(e)) => return Step::Later(e.to_string()),
+            }
+        };
+        let (profile_id, work): (Option<String>, Work) = match job.kind.as_str() {
+            "train" => {
+                // Accepted before, but never started: the same profile, not a second one.
+                let accepted = match earlier {
+                    Some(profile_id) => {
+                        let retrain = request.get("profile_id").is_some_and(|v| v.is_string());
+                        Ok((profile_id, retrain))
+                    }
+                    None => self.accept_train(&job_id, &request, &photo_ids),
+                };
+                match accepted {
+                    Ok((profile_id, retrain)) => {
+                        let (jid, pid) = (job_id.clone(), profile_id.clone());
+                        (
+                            Some(profile_id),
+                            Box::new(move |inner: &Inner| run_train(inner, &jid, &pid, retrain)),
+                        )
+                    }
+                    Err(step) => return step,
+                }
+            }
             "edit" => match self.accept_edit(&request) {
                 Ok(profile) => {
                     let jid = job_id.clone();
@@ -343,7 +365,12 @@ impl LocalEngine {
                     (
                         pid,
                         Box::new(move |inner: &Inner| {
-                            run_edit(inner, &jid, profile, &request, &photo_ids)
+                            if let Err(e) = run_edit(inner, &jid, profile, &request, &photo_ids) {
+                                tracing::warn!(job = %jid, "local job failed: {e:#}");
+                                lock(&inner.store)
+                                    .fail_job(&jid, &format!("{e:#}"), "processing_error")
+                                    .ok();
+                            }
                         }),
                     )
                 }
@@ -365,12 +392,7 @@ impl LocalEngine {
         let jid = job_id.clone();
         tokio::task::spawn_blocking(move || {
             lock(&inner.store).set_job_running(&jid).ok();
-            if let Err(e) = work(&inner) {
-                tracing::warn!(job = %jid, "local job failed: {e:#}");
-                lock(&inner.store)
-                    .fail_job(&jid, &format!("{e:#}"), "processing_error")
-                    .ok();
-            }
+            work(&inner);
         });
         Step::Submitted {
             engine_job_id: job_id,
@@ -385,39 +407,24 @@ impl LocalEngine {
         request: &Value,
         photo_ids: &[String],
     ) -> std::result::Result<(String, bool), Step> {
+        let request = TrainRequest::read(request);
         let store = lock(&self.inner.store);
-        let accepted = strings(request.get("accepted_lr_catalog_uuids"));
-        let untouched = request
-            .get("untouched")
-            .cloned()
-            .filter(Value::is_object)
-            .unwrap_or(json!({}));
-        let (profile_id, retrain) = match request.get("profile_id").and_then(Value::as_str) {
+        let (profile_id, retrain) = match &request.profile_id {
             Some(id) => match store.profile(id) {
                 Ok(Some(p)) if !p.deleted => (p.id, true),
-                Ok(_) => return Err(failed("HTTP 404: profile not found", None)),
+                Ok(_) => return Err(failed("profile not found", Some("profile_not_found"))),
                 Err(e) => return Err(Step::Later(e.to_string())),
             },
             None => {
                 let id = uuid::Uuid::new_v4().to_string();
-                let text = |k: &str, d: &str| {
-                    request
-                        .get(k)
-                        .and_then(Value::as_str)
-                        .unwrap_or(d)
-                        .to_owned()
-                };
                 if let Err(e) = store.create_profile(
                     &id,
-                    &text("profile_name", "Profile"),
-                    &text("genre", "general"),
-                    &text("format_type", "raw"),
-                    &text("color_type", "color"),
-                    request
-                        .get("base_preset")
-                        .filter(|v| v.is_object())
-                        .unwrap_or(&json!({})),
-                    request.get("accepted_marker").filter(|v| v.is_object()),
+                    &request.profile_name,
+                    &request.genre,
+                    &request.format_type,
+                    &request.color_type,
+                    &request.base_preset,
+                    request.accepted_marker.as_ref(),
                 ) {
                     return Err(Step::Later(e.to_string()));
                 }
@@ -425,11 +432,17 @@ impl LocalEngine {
             }
         };
         if retrain {
-            if let Some(marker) = request.get("accepted_marker").filter(|v| v.is_object()) {
+            if let Some(marker) = &request.accepted_marker {
                 store.set_profile_marker(&profile_id, Some(marker)).ok();
             }
         }
-        if let Err(e) = store.add_train_job(job_id, &profile_id, photo_ids, &untouched, &accepted) {
+        if let Err(e) = store.add_train_job(
+            job_id,
+            &profile_id,
+            photo_ids,
+            &request.untouched,
+            &request.accepted,
+        ) {
             return Err(Step::Later(e.to_string()));
         }
         Ok((profile_id, retrain))
@@ -441,7 +454,7 @@ impl LocalEngine {
             Some(id) => {
                 let profile = match lock(&self.inner.store).profile(id) {
                     Ok(Some(p)) if !p.deleted => p,
-                    Ok(_) => return Err(failed("HTTP 422: profile not found", None)),
+                    Ok(_) => return Err(failed("profile not found", Some("profile_not_found"))),
                     Err(e) => return Err(Step::Later(e.to_string())),
                 };
                 let model: Option<Model> = profile
@@ -473,9 +486,8 @@ impl LocalEngine {
                         retouch: MaskStrengths::new(),
                     }),
                     _ => Err(failed(
-                        "HTTP 422: without a profile an edit job needs learn_from_edits and \
-                         format_type",
-                        None,
+                        "without a profile an edit job needs learn_from_edits and format_type",
+                        Some("invalid_request"),
                     )),
                 }
             }
@@ -508,19 +520,15 @@ impl LocalEngine {
         Ok(Value::Array(list.iter().map(|p| p.response()).collect()))
     }
 
-    pub fn update_profile(&self, profile_id: &str, body: &Value) -> Result<ServerAnswer> {
+    pub fn update_profile(&self, profile_id: &str, body: &Value) -> Result<ProfileAnswer> {
         let store = lock(&self.inner.store);
         let Some(profile) = store.profile(profile_id)?.filter(|p| !p.deleted) else {
-            return Ok(answer(
-                StatusCode::NOT_FOUND,
-                json!({"detail": "profile not found"}),
-            ));
+            return Ok(ProfileAnswer::NotFound);
         };
         if let Some(name) = body.get("name").and_then(Value::as_str) {
             if name.is_empty() || name.chars().count() > 256 {
-                return Ok(answer(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    json!({"detail": "name must be 1 to 256 characters"}),
+                return Ok(ProfileAnswer::Invalid(
+                    "name must be 1 to 256 characters".into(),
                 ));
             }
             store.rename_profile(profile_id, name)?;
@@ -530,19 +538,61 @@ impl LocalEngine {
             store.set_profile_marker(profile_id, (!removes).then_some(marker))?;
         }
         let updated = store.profile(&profile.id)?.expect("profile exists");
-        Ok(answer(StatusCode::OK, updated.response()))
+        Ok(ProfileAnswer::Profile(updated.response()))
     }
 
-    pub fn delete_profile(&self, profile_id: &str) -> Result<ServerAnswer> {
+    pub fn delete_profile(&self, profile_id: &str) -> Result<ProfileAnswer> {
         let store = lock(&self.inner.store);
         if store.profile(profile_id)?.is_none() {
-            return Ok(answer(
-                StatusCode::NOT_FOUND,
-                json!({"detail": "profile not found"}),
-            ));
+            return Ok(ProfileAnswer::NotFound);
         }
         store.delete_profile(profile_id)?;
-        Ok(answer(StatusCode::NO_CONTENT, Value::Null))
+        Ok(ProfileAnswer::Deleted)
+    }
+}
+
+/// A train request (`bridge-train-v1` without its photos), read once: every field the local
+/// engine acts on, with its default — the one place the request's keys are named.
+struct TrainRequest {
+    /// Retrain this Profile; none trains a new one.
+    profile_id: Option<String>,
+    profile_name: String,
+    genre: String,
+    format_type: String,
+    color_type: String,
+    /// The Look (a preset's settings) a new Profile keeps.
+    base_preset: Value,
+    accepted_marker: Option<Value>,
+    /// Placeholders: an Import preset's values that teach nothing.
+    untouched: Value,
+    /// The Accepted photos of this job.
+    accepted: Vec<String>,
+}
+
+impl TrainRequest {
+    fn read(request: &Value) -> Self {
+        let text = |k: &str, d: &str| {
+            request
+                .get(k)
+                .and_then(Value::as_str)
+                .unwrap_or(d)
+                .to_owned()
+        };
+        let object = |k: &str| request.get(k).filter(|v| v.is_object()).cloned();
+        TrainRequest {
+            profile_id: request
+                .get("profile_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            profile_name: text("profile_name", "Profile"),
+            genre: text("genre", "general"),
+            format_type: text("format_type", "raw"),
+            color_type: text("color_type", "color"),
+            base_preset: object("base_preset").unwrap_or(json!({})),
+            accepted_marker: object("accepted_marker"),
+            untouched: object("untouched").unwrap_or(json!({})),
+            accepted: strings(request.get("accepted_lr_catalog_uuids")),
+        }
     }
 }
 
@@ -656,13 +706,24 @@ struct TrainingSet {
     used: Vec<Settings>,
 }
 
-fn run_train(
-    inner: &Inner,
-    job_id: &str,
-    profile_id: &str,
-    retrain: bool,
-    _request: &Value,
-) -> Result<()> {
+/// Run a train job to its end. However it ends, the job and its Profile are settled here, in
+/// one place: `completed` + `ready`, or `failed` — and the Profile `failed`, unless it has an
+/// earlier model (`keeps_model`: a retrain), which stays `ready` and usable.
+fn run_train(inner: &Inner, job_id: &str, profile_id: &str, keeps_model: bool) {
+    let Err(e) = train_job(inner, job_id, profile_id, keeps_model) else {
+        return;
+    };
+    tracing::warn!(job = %job_id, "local train job failed: {e:#}");
+    let reason = format!("{e:#}");
+    let store = lock(&inner.store);
+    store.fail_job(job_id, &reason, "processing_error").ok();
+    let status = if keeps_model { "ready" } else { "failed" };
+    store
+        .set_profile_status(profile_id, status, Some(&reason))
+        .ok();
+}
+
+fn train_job(inner: &Inner, job_id: &str, profile_id: &str, retrain: bool) -> Result<()> {
     let set = read_training_set(&lock(&inner.store), job_id, profile_id)?;
     if set.vectors.len() < MIN_SAMPLES {
         let reason = format!(
@@ -802,6 +863,10 @@ fn run_edit(
                 }
                 outcome.push(row);
             }
+            // Why the others got none: the plugin and folder mode need not guess.
+            for (photo_id, why) in &plan.no_result {
+                outcome.push(json!({ "photo_id": photo_id, "no_result": why.name() }));
+            }
             for note in &plan.notes {
                 tracing::info!(job = %job_id, "{note}");
             }
@@ -909,6 +974,63 @@ mod tests {
             Some(Skip::StillCalotypes),
             "still Calotype's, not accepted"
         );
+    }
+
+    fn train_job_row(key: &str) -> JobRow {
+        JobRow {
+            job_id: "outbox-1".into(),
+            kind: "train".into(),
+            request: json!({ "profile_name": "P", "format_type": "raw" }),
+            lr_catalog_uuids: vec![],
+            idempotency_key: key.into(),
+            status: "waiting_for_photos".into(),
+            remote_job_id: None,
+            attempts: 0,
+            last_error: None,
+            failure_code: None,
+            profile_id: None,
+            results: None,
+        }
+    }
+
+    /// The outbox may hand a job over twice (it stopped before recording the first answer):
+    /// one job, one Profile.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_job_handed_over_twice_is_taken_once() {
+        let engine = LocalEngine::in_memory(Arc::new(calotype_models::features::NoFaces)).unwrap();
+        let job = train_job_row("train:outbox-1");
+        let first = engine.submit(&job, vec![]).await;
+        let second = engine.submit(&job, vec![]).await;
+        let id = |s: &Step| match s {
+            Step::Submitted {
+                engine_job_id,
+                profile_id,
+            } => (engine_job_id.clone(), profile_id.clone()),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(id(&first), id(&second));
+        assert_eq!(engine.store().profiles().unwrap().len(), 1);
+    }
+
+    /// A first training that fails leaves no Profile behind in `training`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_first_training_fails_its_profile() {
+        let engine = LocalEngine::in_memory(Arc::new(calotype_models::features::NoFaces)).unwrap();
+        let Step::Submitted { engine_job_id, .. } = engine
+            .submit(&train_job_row("train:outbox-2"), vec![])
+            .await
+        else {
+            panic!("not submitted")
+        };
+        for _ in 0..200 {
+            let job = engine.store().job(&engine_job_id).unwrap().unwrap();
+            if job.status == "failed" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let profiles = engine.store().profiles().unwrap();
+        assert_eq!(profiles[0].status, "failed");
     }
 
     #[test]

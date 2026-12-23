@@ -85,6 +85,9 @@ pub struct EditRequest {
     pub straighten: bool,
     /// A Look chosen for the job: replaces the profile's.
     pub look: Option<Settings>,
+    /// Fresh start (GLOSSARY): the Photos are reset to neutral before the result is written,
+    /// so nothing they hold now counts — no Photo is an Example, none has an Own crop.
+    pub fresh: bool,
 }
 
 impl EditRequest {
@@ -94,6 +97,7 @@ impl EditRequest {
             learn_from_edits: flag("learn_from_edits"),
             consistent_series: flag("consistent_series"),
             straighten: flag("straighten"),
+            fresh: flag("fresh"),
             look: payload
                 .get("base_preset")
                 .and_then(Value::as_object)
@@ -113,9 +117,29 @@ pub struct PhotoResult {
     pub kept_crop: bool,
 }
 
+/// Why a Photo of the selection gets no result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoResult {
+    /// It is an Example: the photographer's own edit shows the look and stays as it is.
+    Example,
+    /// It has no usable Preview.
+    NoPreview,
+}
+
+impl NoResult {
+    pub fn name(self) -> &'static str {
+        match self {
+            NoResult::Example => "example",
+            NoResult::NoPreview => "no_preview",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct EditPlan {
     pub results: Vec<PhotoResult>,
+    /// Every Photo of the selection without a result, and why.
+    pub no_result: Vec<(String, NoResult)>,
     /// What was decided, for the job's log.
     pub notes: Vec<String>,
 }
@@ -173,6 +197,23 @@ pub fn plan_edit(
     profile: &EditProfile,
     photos: &[ShootPhoto],
 ) -> Result<EditPlan, PlanError> {
+    // A Fresh start: plan as if every Photo were already neutral.
+    let reset: Vec<ShootPhoto>;
+    let mut request = request.clone();
+    let photos = if request.fresh {
+        request.learn_from_edits = false;
+        reset = photos
+            .iter()
+            .map(|p| ShootPhoto {
+                settings: Settings::new(),
+                ..p.clone()
+            })
+            .collect();
+        &reset[..]
+    } else {
+        photos
+    };
+    let request = &request;
     let fmt = profile.format;
     let mut notes = Vec::new();
     let usable: Vec<&ShootPhoto> = photos.iter().filter(|p| p.vector.is_some()).collect();
@@ -258,7 +299,23 @@ pub fn plan_edit(
             kept_crop: composed.kept_crop,
         });
     }
-    Ok(EditPlan { results, notes })
+    let no_result = photos
+        .iter()
+        .filter(|p| !results.iter().any(|r| r.photo_id == p.photo_id))
+        .map(|p| {
+            let why = if p.vector.is_some() {
+                NoResult::Example
+            } else {
+                NoResult::NoPreview
+            };
+            (p.photo_id.clone(), why)
+        })
+        .collect();
+    Ok(EditPlan {
+        results,
+        no_result,
+        notes,
+    })
 }
 
 /// Learn the shoot's look from the edited photos; rewrites the others' predictions and returns
@@ -399,4 +456,73 @@ fn smooth_series(
         usable.len(),
         usable.len() - wanted.len()
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn photo(id: &str, settings: Value, vector: Option<Vec<f64>>) -> ShootPhoto {
+        ShootPhoto {
+            photo_id: id.into(),
+            settings: settings.as_object().cloned().unwrap_or_default(),
+            vector,
+            exif: Exif::default(),
+            analysis: None,
+        }
+    }
+
+    fn selection() -> Vec<ShootPhoto> {
+        let edited = |e: f64| json!({ "Exposure2012": e, "Contrast2012": -20 });
+        vec![
+            photo("a", edited(0.4), Some(vec![0.1, 0.2, 0.3, 0.4])),
+            photo("b", edited(0.6), Some(vec![0.2, 0.2, 0.3, 0.5])),
+            photo("c", json!({}), Some(vec![0.15, 0.2, 0.3, 0.45])),
+            photo("d", json!({}), None),
+        ]
+    }
+
+    fn own_edits() -> EditProfile {
+        EditProfile {
+            format: FormatType::Raw,
+            model: None,
+            base_preset: Settings::new(),
+            retouch: MaskStrengths::new(),
+        }
+    }
+
+    /// The plan says why a Photo got no result, so no caller has to guess.
+    #[test]
+    fn the_plan_names_examples_and_photos_without_a_preview() {
+        let request = EditRequest {
+            learn_from_edits: true,
+            ..Default::default()
+        };
+        let plan = plan_edit(&request, &own_edits(), &selection()).unwrap();
+        let ids: Vec<&str> = plan.results.iter().map(|r| r.photo_id.as_str()).collect();
+        assert_eq!(ids, ["c"]);
+        assert_eq!(
+            plan.no_result,
+            vec![
+                ("a".to_owned(), NoResult::Example),
+                ("b".to_owned(), NoResult::Example),
+                ("d".to_owned(), NoResult::NoPreview),
+            ]
+        );
+    }
+
+    /// A Fresh start is the plan's own rule, not an effect of the order a caller works in:
+    /// nothing the Photos hold now counts, so none is an Example.
+    #[test]
+    fn a_fresh_start_has_no_examples() {
+        let request = EditRequest {
+            learn_from_edits: true,
+            fresh: true,
+            ..Default::default()
+        };
+        let plan = plan_edit(&request, &own_edits(), &selection()).unwrap();
+        assert_eq!(plan.results.len(), 3);
+        assert_eq!(plan.no_result, vec![("d".to_owned(), NoResult::NoPreview)]);
+    }
 }
