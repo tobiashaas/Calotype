@@ -64,6 +64,19 @@ KI-Masken · `level` Begradigen · `readings` Messwerte · `course` Ablauf · `v
 - Bilder liegen in der Sammlung „Redesign Dezember 2026“, mit englischen Alternativtexten in der
   Mediathek und deutschen auf der deutschen Seite.
 
+## Auslieferung über Cloudflare
+
+- Eine Content Security Policy lässt nur eigene Dateien und Cloudflare Web Analytics zu. Neue
+  fremde Dienste (Video, externes Formular, Schrift, Skript) bleiben blockiert, bis ihre Adresse in
+  der Regel „Security headers“ (Rules, Response Header Transform) steht. Vorher prüfen, ob die
+  Datenschutzseiten noch stimmen.
+- Browser behalten Bilder einen Tag, Schriften 30 Tage, CSS mit Versionsnummer ein Jahr. Ein Bild,
+  das unter gleichem Namen ersetzt wird, kann für wiederkehrende Besucher so lange alt bleiben.
+- Von `@calotype.xyz` werden keine Mails verschickt, SPF, DKIM und DMARC lehnen sie ab. Wer das
+  ändern will, passt zuerst diese DNS-Einträge an.
+- Die Website ist nur über HTTPS erreichbar (HSTS, sechs Monate). Der Bot Fight Mode bleibt aus,
+  weil er Cookies setzen kann.
+
 ## Regeln für Inhalte
 
 - Zahlen zu Calotype nur aus eigenen Messungen (`tools/eval/`, `tools/lr_e2e/`).
