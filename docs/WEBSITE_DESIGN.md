@@ -41,7 +41,7 @@ zusammenpassen.
 |---|---|
 | `/`, `/de/` | Startseite EN / DE, Abschnitte siehe unten |
 | `/research/`, `/de/research/` | Die Paper hinter Calotype mit direkten Links (arXiv, DOI), Status genutzt / geplant / getestet |
-| `/legal-notice/`, `/privacy/`, `/de/impressum/`, `/de/datenschutz/` | Rechtliches; keine Cookies, kein Tracking, Schriften und Skripte lokal |
+| `/legal-notice/`, `/privacy/`, `/de/impressum/`, `/de/datenschutz/` | Rechtliches; Statistik (Google Analytics) und Aufzeichnung (Microsoft Clarity) nur nach Einwilligung, Schriften und eigene Skripte lokal |
 
 Abschnitte der Startseite in dieser Reihenfolge, der Name ist die CSS-Klasse:
 
@@ -55,6 +55,10 @@ KI-Masken · `level` Begradigen · `readings` Messwerte · `course` Ablauf · `v
 - Projekt „Calotype“. Speichern ändert die Website nicht, erst ein Deploy veröffentlicht sie.
 - Kopf- und Fußzeile sind die Komponenten `MastheadDe` / `ColophonDe` und `MastheadEn` /
   `ColophonEn`, eingebunden in den Vorlagen „Layout DE“ und „Layout EN“.
+- Das Einwilligungsbanner sind die Komponenten `ConsentDe` und `ConsentEn` in denselben Vorlagen.
+  Vor der Zustimmung lädt nichts von Google oder Microsoft; widerrufen lässt sie sich über
+  „Cookie-Einstellungen“ in der Fußzeile. Kommt ein Dienst oder Zweck dazu, `VERSION` im
+  Banner-Skript erhöhen (dann wird neu gefragt) und Banner und beide Datenschutzseiten anpassen.
 - Der Inhalt jeder Startseite liegt in einem Block `.darkroom`. Die Klassen darunter folgen dem
   Muster `abschnitt__teil`.
 - Bilder liegen in der Sammlung „Redesign Dezember 2026“, mit englischen Alternativtexten in der
